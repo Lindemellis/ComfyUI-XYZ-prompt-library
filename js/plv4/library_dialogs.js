@@ -1,6 +1,7 @@
 import { element, button } from './ui.js';
 import { assetIcon } from './asset_icons.js';
 import { compareNames } from './folder_tree.js';
+import { publicationEditor } from './block_publication.js';
 
 function dialog(title, build, wide = false) {
   return new Promise(resolve => {
@@ -19,7 +20,7 @@ function dialog(title, build, wide = false) {
     const key = event => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); }
       if (event.key === 'Tab') {
-        const controls = [...box.querySelectorAll('button,input,[tabindex="0"]')].filter(n => !n.disabled && n.getClientRects().length);
+        const controls = [...box.querySelectorAll('button,input,select,[tabindex="0"]')].filter(n => !n.disabled && n.getClientRects().length);
         const first = controls[0], last = controls.at(-1);
         if (event.shiftKey && (document.activeElement === first || !box.contains(document.activeElement))) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && (document.activeElement === last || !box.contains(document.activeElement))) { event.preventDefault(); first?.focus(); }
@@ -46,25 +47,46 @@ export function showLibraryDelete(asset, path) {
 
 // Keep navigation folders even when only a Class/Block can receive the item.
 // Pruning whole branches excludes the source, its descendants and hidden LoRAs.
-export function moveTree(asset, assets, options) {
-  const permitted = new Set(options.map(option => option.value));
+export function moveTree(asset, assets, options, { includeHidden = false, kinds = ['folder', 'class', 'block'] } = {}) {
   const byId = new Map(assets.map(item => [item.id, item]));
   const visible = item => {
     const seen = new Set();
     while (item && !seen.has(item.id)) {
-      if (item.id === asset.id || item.library_hidden || item.lora_root) return false;
+      if (item.id === asset.id || !includeHidden && (item.library_hidden || item.lora_root)) return false;
       seen.add(item.id); item = byId.get(item.parent_id);
     }
     return !item;
   };
-  const entries = assets.filter(item => ['folder', 'class', 'block'].includes(item.kind) && visible(item));
-  const children = parent => entries.filter(item => (item.parent_id || '') === parent)
-    .sort((a, b) => (a.kind === 'class' ? 0 : a.kind === 'folder' ? 1 : 2) - (b.kind === 'class' ? 0 : b.kind === 'folder' ? 1 : 2) || compareNames(a, b));
+  const entries = assets.filter(item => (!item.owner_id || item.library_visibility === 'public') && kinds.includes(item.kind) && visible(item));
+  const visibleIds = new Set(entries.map(item => item.id));
+  const permitted = new Set(options.map(option => option.value).filter(id => !id || visibleIds.has(id)));
+  // Only retain selectable destinations and the ancestors needed to reach them.
+  const needed = new Set();
+  for (const id of permitted) {
+    let item = byId.get(id);
+    while (item && visibleIds.has(item.id) && !needed.has(item.id)) { needed.add(item.id); item = byId.get(item.parent_id); }
+  }
+  const byParent = new Map();
+  for (const item of entries) if (needed.has(item.id)) {
+    const parent = item.parent_id || '';
+    if (!byParent.has(parent)) byParent.set(parent, []);
+    byParent.get(parent).push(item);
+  }
+  for (const peers of byParent.values()) peers.sort((a, b) => compareNames(a, b) || String(a.name).localeCompare(String(b.name), 'en') || String(a.id).localeCompare(String(b.id), 'en'));
+  const children = (parent, descending = false) => descending ? [...(byParent.get(parent) || [])].reverse() : byParent.get(parent) || [];
   return { entries, byId, permitted, children };
 }
 
-export function showLibraryMove(asset, assets, options) {
-  return showLibraryDestination(asset, assets, options);
+export function showLibraryMove(asset, assets, options, config = {}) {
+  return showLibraryDestination(asset, assets, options, config);
+}
+
+// Forms keep their name/mode fields beside the same tree used by move/bind.
+// IDs, never display paths, are returned to the existing command handlers.
+export function showLibraryPicker(assets, options, config = {}) {
+  return showLibraryDestination({ id: null, parent_id: config.value || '' }, assets, options, {
+    allowCurrent: true, submitLabel: '确定', ...config,
+  }).then(result => result ? { ...result.fields, [config.key || 'parent']: result.parent } : null);
 }
 
 export function showLibraryClass(current, assets) {
@@ -76,10 +98,29 @@ export function showLibraryClass(current, assets) {
 }
 
 function showLibraryDestination(asset, assets, options, config = {}) {
-  const model = moveTree(asset, assets, options);
+  const model = moveTree(asset, assets, options, config);
   return dialog(config.title || `移动“${asset.name}”`, (box, finish) => {
     let current = model.entries.some(item => item.id === asset.parent_id) ? asset.parent_id : '';
     let selected = current;
+    let descending = false;
+    try { descending = localStorage.getItem('xyz-plv4-destination-sort') === 'desc'; } catch { /* private mode */ }
+    const inputs = new Map();
+    if (config.fields?.length) {
+      const fields = element('div', 'library-picker-fields');
+      for (const field of config.fields) {
+        const label = element('label', 'library-picker-field'); label.append(element('span', '', field.label));
+        const input = element(field.options ? 'select' : 'input'); input.id = `library-field-${crypto.randomUUID()}`;
+        if (field.options) for (const option of field.options) { const node = element('option', '', option.label); node.value = option.value; input.append(node); }
+        else input.type = 'text';
+        input.value = field.value ?? ''; input.name = field.key;
+        if (field.required) input.required = true;
+        input.oninput = () => updateSelection(); input.onchange = () => updateSelection();
+        inputs.set(field.key, input); label.append(input); fields.append(label);
+      }
+      box.append(fields);
+    }
+    const publication = config.publicationRoot ? publicationEditor(config.publicationRoot, () => updateSelection()) : null;
+    if (publication) { box.classList.add('library-save-block'); box.append(publication.container); }
     const expanded = new Set(['']);
     const parents = id => {
       const result = []; const seen = new Set();
@@ -89,61 +130,87 @@ function showLibraryDestination(asset, assets, options, config = {}) {
     parents(current).forEach(item => expanded.add(item.id));
     const toolbar = element('div', 'library-move-toolbar');
     const up = button('↑', '上一级', () => navigate(model.byId.get(current)?.parent_id || ''), 'library-move-up');
-    const crumbs = element('nav', 'library-move-breadcrumb'); crumbs.setAttribute('aria-label', '当前位置'); toolbar.append(up, crumbs);
+    const crumbs = element('nav', 'library-move-breadcrumb'); crumbs.setAttribute('aria-label', '当前位置');
+    const sort = button('', '', () => {
+      descending = !descending;
+      try { localStorage.setItem('xyz-plv4-destination-sort', descending ? 'desc' : 'asc'); } catch { /* private mode */ }
+      renderTree(); updateSort();
+    }, 'library-picker-sort');
+    const updateSort = () => {
+      sort.textContent = descending ? 'Z → A' : 'A → Z';
+      sort.title = `同级名称：字母${descending ? '降序；切换为升序' : '升序；切换为降序'}`;
+      sort.setAttribute('aria-label', sort.title);
+    };
+    updateSort(); toolbar.append(up, crumbs, sort);
     const browser = element('div', 'library-move-browser');
     const tree = element('div', 'library-move-tree'); tree.setAttribute('role', 'tree'); tree.setAttribute('aria-label', '目录树');
-    const pane = element('div', 'library-move-pane');
-    const header = element('div', 'library-move-columns'); header.append(element('span', '', '名称'), element('span', '', '类型'));
-    const list = element('div', 'library-move-list'); list.setAttribute('aria-label', '目录内容'); pane.append(header, list); browser.append(tree, pane);
+    browser.append(tree);
     const footer = element('div', 'library-move-destination');
     const actions = element('div', 'library-dialog-actions');
     const cancel = button('取消', '取消', () => finish(null));
-    const submit = button(config.submitLabel || '移动到这里', config.submitLabel || '移动到这里', () => { if (!submit.disabled) finish({ parent: selected }); }, 'primary');
+    const submit = button(config.submitLabel || '移动到这里', config.submitLabel || '移动到这里', () => {
+      if (!submit.disabled) finish({ parent: selected, fields: { ...Object.fromEntries([...inputs].map(([key, input]) => [key, input.value])), ...(publication ? { publication: publication.value() } : {}) } });
+    }, 'primary');
     if (config.rootLabel && asset.parent_id) actions.append(button('解除绑定', '解除绑定', () => finish({ parent: '' }), 'library-dialog-unbind'));
     actions.append(cancel, submit);
     box.append(toolbar, browser, footer, actions);
+    box.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing && event.target.tagName === 'INPUT') {
+        event.preventDefault(); event.stopPropagation(); submit.click();
+      }
+    });
     const displayPath = id => ['Library', ...parents(id).map(item => item.name)].join(' / ');
     const updateSelection = () => {
       const allowed = model.permitted.has(selected);
-      submit.disabled = !allowed || selected === (asset.parent_id || '');
+      submit.disabled = !allowed || !config.allowCurrent && selected === (asset.parent_id || '') ||
+        (config.fields || []).some(field => field.required && !inputs.get(field.key).value.trim()) || !!publication && !publication.valid();
       footer.textContent = allowed ? `目标：${!selected && config.rootLabel ? config.rootLabel : displayPath(selected)}` : config.invalidLabel || '此位置不能接收该对象';
       if (config.rootLabel) submit.textContent = !selected && asset.parent_id ? '解除绑定' : config.submitLabel;
-      for (const row of list.querySelectorAll('[data-destination-id]')) {
-        row.classList.toggle('selected', row.dataset.destinationId === selected);
-        row.setAttribute('aria-pressed', String(row.dataset.destinationId === selected));
-      }
+      for (const row of tree.querySelectorAll('[data-destination-id]')) row.setAttribute('aria-selected', String(row.dataset.destinationId === selected));
     };
     const renderTree = () => {
       const top = tree.scrollTop; tree.replaceChildren();
       const walk = (item, depth) => {
-        const id = item?.id || '', children = model.children(id);
+        const id = item?.id || '', children = model.children(id, descending);
         const row = element('div', 'library-move-tree-row'); row.dataset.destinationId = id;
+        if (item) row.dataset.parentId = item.parent_id || '';
         row.style.paddingLeft = `${8 + depth * 16}px`; row.setAttribute('role', 'treeitem'); row.setAttribute('aria-level', String(depth + 1)); row.setAttribute('aria-selected', String(current === id));
         if (children.length) {
           row.setAttribute('aria-expanded', String(expanded.has(id)));
-          row.append(button(expanded.has(id) ? '▾' : '▸', '展开 / 折叠', () => { expanded.has(id) ? expanded.delete(id) : expanded.add(id); renderTree(); }, 'library-move-fold'));
+          row.append(button(expanded.has(id) ? '▾' : '▸', '展开 / 折叠', () => { expanded.has(id) ? expanded.delete(id) : expanded.add(id); renderTree(); focusTree(id); }, 'library-move-fold'));
         } else row.append(element('span', 'library-move-fold'));
-        const label = button('', item?.name || 'Library', () => navigate(id), 'library-move-tree-name');
+        const label = button('', displayPath(id), () => navigate(id), 'library-move-tree-name');
         label.append(assetIcon(item?.kind || 'folder'), element('span', '', item?.name || 'Library')); row.append(label); tree.append(row);
+        label.onkeydown = event => {
+          if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault(); event.stopPropagation();
+          const labels = [...tree.querySelectorAll('.library-move-tree-name')], index = labels.indexOf(label);
+          if (event.key === 'ArrowUp') labels[Math.max(0, index - 1)]?.focus();
+          else if (event.key === 'ArrowDown') labels[Math.min(labels.length - 1, index + 1)]?.focus();
+          else if (event.key === 'Home') labels[0]?.focus();
+          else if (event.key === 'End') labels.at(-1)?.focus();
+          else if (event.key === 'ArrowLeft' && expanded.has(id) && children.length) { expanded.delete(id); renderTree(); focusTree(id); }
+          else if (event.key === 'ArrowLeft' && id) focusTree(model.byId.get(id)?.parent_id || '');
+          else if (event.key === 'ArrowRight' && children.length) {
+            if (expanded.has(id)) focusTree(children[0].id);
+            else { expanded.add(id); renderTree(); focusTree(id); }
+          }
+        };
         if (expanded.has(id)) for (const child of children) walk(child, depth + 1);
       };
       walk(null, 0); tree.scrollTop = top;
+      updateSelection();
     };
+    const focusTree = id => [...tree.querySelectorAll('[data-destination-id]')].find(row => row.dataset.destinationId === id)?.querySelector('.library-move-tree-name')?.focus();
     const navigate = id => {
+      const focused = tree.contains(document.activeElement);
       current = id; selected = id; parents(id).forEach(item => expanded.add(item.id)); expanded.add(id);
       renderTree(); crumbs.replaceChildren(button('Library', 'Library', () => navigate('')));
       for (const item of parents(id)) crumbs.append(element('span', '', '›'), button(item.name, displayPath(item.id), () => navigate(item.id)));
-      up.disabled = !id; list.replaceChildren(); list.scrollTop = 0;
-      for (const item of model.children(id)) {
-        const row = button('', displayPath(item.id), () => { selected = item.id; updateSelection(); }, 'library-move-item'); row.dataset.destinationId = item.id;
-        row.append(assetIcon(item.kind), element('span', 'library-move-name', item.name), element('span', 'library-move-kind', { folder: 'Folder', class: 'Class', block: 'Block' }[item.kind]));
-        row.ondblclick = () => navigate(item.id);
-        row.onkeydown = event => { if (event.key === 'ArrowRight' || event.key === 'Enter') { event.preventDefault(); navigate(item.id); } };
-        list.append(row);
-      }
-      if (!model.children(id).length) list.append(element('div', 'library-move-empty', '此目录为空'));
+      up.disabled = !id;
       updateSelection();
+      if (focused) focusTree(id);
     };
-    navigate(current); return cancel;
+    navigate(current); return [...inputs.values()].find(input => input.tagName === 'INPUT') || cancel;
   }, true);
 }

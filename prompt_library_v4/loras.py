@@ -18,6 +18,15 @@ from .model import CommandError
 
 MODEL_EXTENSIONS = {'.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.pkl', '.sft'}
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'}
+# Animated covers: LoRA Manager saves a Civitai video preview as `<stem>.mp4`.
+VIDEO_EXTENSIONS = {'.mp4', '.webm'}
+PREVIEW_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+VIDEO_TYPES = {'.mp4': 'video/mp4', '.webm': 'video/webm'}
+
+
+def preview_kind(url, declared=None):
+    if declared == 'video': return 'video'
+    return 'video' if Path(urlparse(url).path).suffix.lower() in VIDEO_EXTENSIONS else 'image'
 
 
 def remote_image(value):
@@ -132,16 +141,21 @@ class LoraBrowser:
         if isinstance(cover, str) and (Path(cover).is_absolute() or not urlparse(cover).scheme):
             candidate = Path(cover)
             if not candidate.is_absolute(): candidate = path.parent / candidate
-            if candidate.resolve().is_relative_to(root) and candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS: found.append(candidate.resolve())
+            if candidate.resolve().is_relative_to(root) and candidate.is_file() and candidate.suffix.lower() in PREVIEW_EXTENSIONS: found.append(candidate.resolve())
         for candidate in sorted(path.parent.glob(path.stem + '.*'), key=lambda item: (not item.name.startswith(path.stem + '.preview.'), item.name.casefold())):
-            if candidate.suffix.lower() in IMAGE_EXTENSIONS and candidate.resolve().is_relative_to(root) and candidate.is_file(): found.append(candidate.resolve())
+            if candidate.suffix.lower() in PREVIEW_EXTENSIONS and candidate.resolve().is_relative_to(root) and candidate.is_file(): found.append(candidate.resolve())
         image_dir = path.parent / path.stem
         if image_dir.resolve().is_relative_to(root) and image_dir.is_dir():
-            found.extend(candidate.resolve() for candidate in sorted(image_dir.iterdir()) if candidate.suffix.lower() in IMAGE_EXTENSIONS and candidate.resolve().is_relative_to(root) and candidate.is_file())
+            found.extend(candidate.resolve() for candidate in sorted(image_dir.iterdir()) if candidate.suffix.lower() in PREVIEW_EXTENSIONS and candidate.resolve().is_relative_to(root) and candidate.is_file())
         found = list(dict.fromkeys(found))
-        images = [{'url': f'/xyz/plv4/loras/image/{file["id"]}/{index}', 'local': True} for index in range(len(found))]
-        urls = [cover, *(image.get('url') for image in info.get('images', []) if isinstance(image, dict))] if isinstance(info.get('images', []), list) else [cover]
-        images.extend({'url': url, 'local': False} for url in dict.fromkeys(remote_image(url) for url in urls) if url)
+        images = [{'url': f'/xyz/plv4/loras/image/{file["id"]}/{index}', 'local': True, 'kind': preview_kind(str(found_path))} for index, found_path in enumerate(found)]
+        remote = [(cover, None), *((image.get('url'), image.get('type')) for image in info.get('images', []) if isinstance(image, dict))] if isinstance(info.get('images', []), list) else [(cover, None)]
+        kinds = {}
+        for url, declared in remote:
+            url = remote_image(url)
+            # Civitai's `type` is authoritative; the URL suffix is the fallback.
+            if url and (url not in kinds or declared == 'video'): kinds[url] = preview_kind(url, declared)
+        images.extend({'url': url, 'local': False, 'kind': kind} for url, kind in kinds.items())
         return images, found
 
     def describe(self, file):

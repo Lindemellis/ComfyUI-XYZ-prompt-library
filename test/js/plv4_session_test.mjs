@@ -106,6 +106,41 @@ test('failed requests do not change history and do not poison later work', async
   assert.equal(session.text, 'good');
 });
 
+test('Library persistence conflicts preserve the document and undo/redo stacks', async () => {
+  const session = sessionWith(); let reject = false; const persisted = [];
+  session.request.persist = async result => {
+    if (reject) throw new SessionError('asset_conflict', 'Library changed');
+    persisted.push(result.state.text);
+  };
+  await session.replaceText('saved');
+  const assertRejected = async action => {
+    const before = structuredClone({ state: session.state, past: session.past, future: session.future });
+    reject = true;
+    await assert.rejects(action(), error => error.code === 'asset_conflict');
+    assert.deepEqual({ state: session.state, past: session.past, future: session.future }, before);
+    reject = false;
+  };
+  await assertRejected(() => session.replaceText('lost'));
+  await assertRejected(() => session.undo());
+  await session.undo(); assert.equal(session.text, 'a');
+  await assertRejected(() => session.redo());
+  await session.redo(); assert.equal(session.text, 'saved');
+  assert.deepEqual(persisted, ['saved', 'a', 'saved']);
+});
+
+test('deferred Library text persists at pool commit before the completion is published', async () => {
+  const session = sessionWith(); const persisted = [];
+  session.request.persist = async (result, command) => {
+    if (!command?.defer_pool) persisted.push(result.state.text);
+  };
+  session.request.flush = async ({ state }) => ({ state: { ...state, revision: state.revision + 1 }, projection: { tree: {} } });
+  await session.replaceText('finished', { deferPool: true });
+  assert.deepEqual(persisted, []);
+  await session.commitPool();
+  assert.deepEqual(persisted, ['finished']);
+  assert.equal(session.past.length, 1);
+});
+
 test('preview uses host seed and does not add an undo entry', async () => {
   const session = sessionWith();
   assert.equal((await session.compile({ seed: 876, region_mode: 'mask' })).seed, 876);

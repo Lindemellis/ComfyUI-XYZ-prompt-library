@@ -834,6 +834,7 @@ async def _list_images(request: web.Request) -> web.Response:
         flt = _parse_filter(request.query)
         srt = _parse_sort(request.query)
         limit = _parse_limit(request.query)
+        include_total = request.query.get("count", "true") != "false"
     except ValueError as exc:
         return _error(400, "invalid_query", str(exc))
     cursor = request.query.get("cursor") or None
@@ -841,7 +842,7 @@ async def _list_images(request: web.Request) -> web.Response:
         page = await _run(
             _repo.list_images,
             db_path=DB_PATH, filter=flt, sort=srt,
-            cursor=cursor, limit=limit,
+            cursor=cursor, limit=limit, include_total=include_total,
         )
     except ValueError as exc:
         return _error(400, "invalid_cursor", str(exc))
@@ -854,6 +855,32 @@ async def _list_images(request: web.Request) -> web.Response:
         "total_estimate": page.total,
         "total_approximate": page.total_approximate,
     })
+
+
+async def _browse_images(request: web.Request) -> web.Response:
+    try:
+        flt = _parse_filter(request.query)
+        srt = _parse_sort(request.query)
+        limit = _parse_limit(request.query) if request.query.get("limit") else 40
+        raw_anchor = request.query.get("anchor_id")
+        anchor = int(raw_anchor) if raw_anchor is not None else None
+        if anchor is not None and anchor <= 0:
+            raise ValueError("anchor_id must be positive")
+        page = await _run(
+            _repo.browse_images, db_path=DB_PATH, filter=flt, sort=srt,
+            anchor_id=anchor, cursor=request.query.get("cursor") or None,
+            direction=request.query.get("direction", "after"), limit=limit,
+        )
+    except ValueError as exc:
+        return _error(400, "invalid_query", str(exc))
+    except Exception as exc:
+        logger.exception("browse_images failed")
+        return _error(500, "internal", str(exc))
+    for item in page["items"]:
+        mtime = item.pop("mtime_ns")
+        suffix = f"?v={mtime}" if mtime is not None else ""
+        item["thumb_url"] = f"/xyz/gallery/thumb/{item['id']}{suffix}"
+    return web.json_response(page)
 
 
 async def _images_count(request: web.Request) -> web.Response:
@@ -1860,6 +1887,7 @@ def register(server) -> None:
     routes.get("/xyz/gallery/jobs/active")(_get_jobs_active)
     routes.get("/xyz/gallery/images")(_list_images)
     routes.get("/xyz/gallery/images/count")(_images_count)
+    routes.get("/xyz/gallery/images/browse")(_browse_images)
     routes.get(r"/xyz/gallery/image/{id:\d+}")(_get_image)
     routes.get(r"/xyz/gallery/image/{id:\d+}/neighbors")(_image_neighbors)
     routes.get(r"/xyz/gallery/image/{id:\d+}/workflow.json")(_get_workflow)

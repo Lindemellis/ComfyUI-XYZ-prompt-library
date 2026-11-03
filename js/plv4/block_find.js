@@ -7,7 +7,9 @@ import { inlinePrompt, promptDisplay } from './prompt_text.js';
 export function blockFindSpans(tree, source) {
   const spans = [];
   const visit = row => {
-    if (!row.effective || !row.span) return;
+    // BlockView omits the fixed invocation from its text runs; the LoRA name
+    // lives in the card header. Keep its visible trigger descendants searchable.
+    if (!row.effective || !row.span || row.meta?.lora_invocation) return;
     if (row.kind === 'group' && row.form !== 'paren' && !inlinePrompt(row)) {
       row.children.forEach(visit); return;
     }

@@ -170,6 +170,7 @@ AVG mixes encoded conditioning before denoising. LoRA references are centralized
 Open **XYZ Tools → Prompt Library V4 — LoRA Browser**, or **LoRA** in the Editor / Library. It is independent of LoRA Manager and does not load model weights.
 
 - The directory tree reflects all configured ComfyUI LoRA roots, including extra model paths. Search names/paths and browse paginated cards.
+- Local MP4/WebM files and Civitai video previews play muted and looped on card hover, pausing and returning to the first frame when the pointer leaves. Details autoplay; thumbnails show the first frame. Switching previews or closing details/the browser pauses the old video. GIF and animated WebP keep their image rendering path.
 - Each preview card has **Send**, without opening details. Details show multiple previews and a Civitai link, defaulting to **civitai.red** with the model version when known.
 - Choose a PLv4 node in the current workflow; the current editor node is the default. Send appends a **LoRA block** at document root, with one undo step. Sending the same model locates its existing block and enables it and its ancestors while preserving strengths, content and position.
 - A LoRA block binds its own trigger Class. Expand **触发词 Class** in browser details to edit tags and appearance Subclasses, each independently collapsible. Triggers are optional **Pool candidates**, selected with ＋ or edited as block text. Pool edits do not replace workflow content.
@@ -186,7 +187,9 @@ V4 emits selected `<lora:...>` calls at the end, preserving effective schedules 
 
 ## Library: Folders, Classes and saved Blocks
 
-Each tree level lists **Classes → Folders → Blocks**, with names alphabetized within each type, ignoring case. Move and binding selectors use the same order.
+Each level of the main Library tree lists **Classes → Folders → Blocks**, with names alphabetized within each type, ignoring case.
+
+Saving Blocks/Documents, choosing a location for new assets, loading Documents, moving assets and binding Classes use a collapsible directory-tree dialog. Click a name to select it and an arrow to expand/collapse; the footer shows the complete target path. **A → Z / Z → A** sorts siblings by name at each level, ignoring case, and remembers the picker order. Sorting and collapsing preserve the selected target. Only valid targets can be confirmed: save locations list Folders, and Class bindings accept Classes. Arrow keys navigate, Enter selects and Escape cancels. Moving trigger tags in the LoRA browser uses the same dialog and can access hidden trigger Classes.
 
 A **Folder** organizes subfolders, Classes and saved Blocks. It cannot contain loose prompts or serve as a pool. It keeps the existing folder icon.
 
@@ -194,13 +197,19 @@ A **Class** is a hierarchical prompt pool containing loose prompts and Subclasse
 
 A **Block** stores ordered prompts and subblocks and uses the same editor as workflow nodes. Its storage Folder and its bound Class are independent.
 
-The Library tree displays Folders, Classes, saved Blocks and contained subblocks. Loose prompts are edited on Class pages. Clicking a Folder name folds or expands its contents without opening a page or tab; its context menu provides creation, rename and move actions. Class pages create Subclasses / prompts. Contained subblocks are not automatically saved as separate assets.
+The Library tree displays Folders, Classes, saved Blocks and explicitly **Public** subblocks. New entries start collapsed. Later manual expand/collapse choices survive page reload, browser reopening and ComfyUI restart at the same address. Temporary search expansion does not overwrite ordinary browsing preferences.
+
+Subblocks default to **Private**: they live only inside their parent Block, do not appear in the Library tree, and receive no automatic name. The first Block/whole-prompt save includes a publication tree. Only Public parents allow Public descendants; a Private subtree is entirely Private. Public subblocks require unique sibling names and remain contained snapshots, not independent database records.
+
+When editing a Block opened from Library, subblock headers offer **Public / Private** buttons in teal/purple. Promoting an unnamed subblock asks for its name. Making a parent Private, or moving a subtree into a Private parent, makes all descendants Private; moving it out does not restore Public automatically. These changes support undo. Node copies show no publication buttons or colors, and publication does not affect prompt compilation. Existing unmarked subblocks display as Private, preserving content and disabled items.
+
+Loose prompts are edited on Class pages. Clicking a Folder name folds or expands its contents without opening a page or tab; its context menu provides creation, rename and move actions. Class pages create Subclasses / prompts.
 
 Each Class and Subclass has an inline input and **Add** button. Paste multiple tags separated by English or Chinese commas; prompt syntax keeps attention groups and LoRA calls intact. Failed additions retain the input. Move destinations and block Class bindings share a directory tree, icons and path navigation; the binding dialog also supports unbinding. Deletion offers **Cancel / Delete** and removes all contained items in a Folder or Class. Expanding, collapsing and refreshing Library retain its scroll position.
 
 LoRA trigger Classes, their Subclasses and saved LoRA Blocks are currently hidden from the ordinary Library tree, storage pages, search, destination selectors and Source Library path completion. Their data remains available to the LoRA browser and fixed block Pool bindings.
 
-Sibling Folder / Class / Block names and sibling subblock names must be unique, with unique full paths. Compact chains stay within one type. Single-click browsing of Classes and Blocks shares one italic temporary tab; editing or double-clicking pins it. Class prompt edits save immediately; Block content is saved explicitly.
+Sibling Folder / Class / saved Block names and sibling Public subblock names must be unique, with unique public paths. Private subblocks need no name. Compact chains stay within one type. Single-click browsing of Classes and Blocks shares one italic temporary tab; editing or double-clicking pins it. Completed Library Block edits save automatically; Node copies require explicit overwrite.
 
 Upgrade old Folder pools explicitly through **Library ＋ → 转换旧 Folder 池**. A SQLite backup precedes conversion. Pools with prompts, autocomplete or known bindings, and their ancestors, become Classes with the same IDs. Storage-only directories remain Folders; mixed directories receive outer storage Folders. Bindings, content, disabled items and compilation behavior survive. Startup does not perform this content conversion automatically.
 
@@ -217,7 +226,7 @@ Content, Pool prompts and expanded candidate Block previews use the same **🖼*
 - Added entries remain visibly marked, even when disabled. Class, block and prompt styles stay distinct.
 - Use **expand all / collapse all**, a type filter (**All / Prompt / Block**) and an independent usage filter (**All / Unused**). Filters can be combined.
 - Expand candidate blocks for read-only previews; edit inserted copies in Content.
-- A Subclass's **＋内容** merges loose tags from its entire subtree into the current Block, using the saved-Block deduplication rules and preserving existing items' positions and enabled states. **＋子 block** inserts those tags in a new child bound to that Subclass, enabled by default. Neither action includes candidate Block contents or automatically saves a Library Block. Each insertion takes one undo step.
+- A Subclass's **＋内容** merges loose tags from its entire subtree into the current Block, using the saved-Block deduplication rules and preserving existing items' positions and enabled states. **＋子 block** inserts those tags in a new child bound to that Subclass, enabled by default. Neither action includes candidate Block contents. In a Node, neither insertion saves a Library Block automatically. Each insertion takes one undo step.
 
 Drag a Class's dedicated insertion handle into the editor to create an **empty block bound to that Class**. Dropping inside a block creates a child. Change an existing block's binding explicitly in settings. Saved blocks support **keep structure** and **prompts only** insertion.
 
@@ -231,7 +240,9 @@ Only saved Library Blocks enter the bound-Block list. Workflow-only blocks and c
 
 **保存为 Block** in the center header saves all content of the current workflow node to Library. A single complete Block is saved directly; loose prompts, multiple Blocks or an empty node are wrapped in one Block, retaining child IDs, order and disabled content. Cancel leaves the structure unchanged; wrapping and saving share one undo step. Existing sources support overwrite or save as new. Whole Document saving remains a separate entry.
 
-Insertion creates an independent copy with a source marker. **Update from Library** adopts saved content; **Overwrite Library** explicitly writes the edited copy back. Other copies do not change automatically. Embedded Library subblocks are contained snapshots, without shared-child persistence. Concurrent edits report version conflicts rather than silently overwrite.
+Editing an opened **Library Block** saves completed edits directly to the Library, including subblock deletions and undo/redo. Text drafts commit on blur or when changing views or tabs; invalid Source drafts stay in the editing session. **另存为 Block** in the Library editor creates a separate copy.
+
+Insertion into a **Node** creates an independent copy with a source marker. **Update from Library** adopts saved content; **Overwrite Library** explicitly writes the edited copy back. Other copies do not change automatically. Embedded Library subblocks are contained snapshots, without shared-child persistence. Concurrent edits report version conflicts rather than silently overwrite.
 
 Library paths use dots, such as `Artists.Painterly.Warm palette`; Source labels use `[full.path]: { ... }`. Stable source IDs preserve identity after renaming; current paths are displayed when available. Compilation reads the expanded document, never the database.
 

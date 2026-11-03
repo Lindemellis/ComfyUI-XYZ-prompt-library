@@ -1,8 +1,86 @@
 # PLv4 内部维护说明
 
-阶段收束：Folder 池阶段 **2026-10-08**；LoRA / AVG / 原生输入和菜单后续 **2026-10-10**。此前收尾已发布；**2026-10-11** 用户新增 Folder/Class 分离需求，当前实现及验证见下节。**2026-10-12** 用户验收两批 PLv3 导入并授权替换正式 Library，已安装新的 Class 结构数据，详见下节；未重新发布代码或启动正式 ComfyUI。本文件描述当前实现。
+阶段收束：Folder 池阶段 **2026-10-08**；LoRA / AVG / 原生输入和菜单后续 **2026-10-10**；Folder/Class 分离及后续功能已分批发布。**2026-11-03** 汇总本轮 Library、LoRA、Gallery、Agent 联动和 Blocks 修复，发布范围见下节。本文件中的旧日期记录保留当时的提交、部署与验证状态，以最新发布记录为准。
 
 ## 文档入口与优先级
+
+### 2026-11-03：累计改动与文档同步发布
+
+- 本次范围为当前 XYZNodes 仓库：Library Block 完成编辑自动保存（含 Undo/Redo、版本冲突保护）、subblock Public/Private、默认折叠及手动展开持久化、可排序目录树选择、恢复 LoRA 视频预览、Settings Pool 失效刷新，以及下列 Blocks 拖拽／查找／关闭布局修复。中英文根 README、V4 与 Gallery 手册同步；旧记录中的“无 commit/push”仅描述当时状态。
+- Gallery 详情新增 `MediaBrowser.js` 和 GET `/xyz/gallery/images/browse`。沿用 grid 的 filter/sort，anchor 定位与双向游标在同一读事务内完成；40 项默认页、最多 80 项单页、240 项客户端缓存与虚拟滚动，不读取大段 metadata、不 COUNT。主列表首屏复用 `/images` 的 total，后续翻页 `count=false`；详情请求支持取消和旧响应丢弃。已有隔离验证为 Python **73 passed / 2 skipped**（缺 PyAV）及浏览器 **31 checks**，详见本地 HANDOFF 和 Gallery 手册；此数字不是本次发布时重跑结果。
+- Agent 仅发布 XYZ 启动器与侧栏入口：`js/agent/sidebar_controls.js`、默认 WebSocket 9199、Pi HTTP canvas 9181，以及已有启动器回归。独立 backend/panel 的本地同步、新技能和 `cmcp:connect-request` 接收端属于另外两个仓库，本次推送不会发布它们。未支持该事件的 panel 仍可手动 Connect；用户模型、Pi 配置和密钥不随本仓库更新切换。
+- 验证沿用各功能条目中已记录的定向 Python/Node 与真实键鼠检查；本轮改动文件 **14 个 Python AST、23 个 ESM、8 个 CJS** 语法检查，以及文档本地文件链接、Git whitespace 检查通过，不新增测试或扩跑 suite。已知旧断言／夹具问题仍保留：t76 输出数、Library `candidate.canInsert`、Window 旧桩，以及 prompt-text Region ndarray JSON 序列化。不得概括成“完整测试全绿”。
+- 这批包含后端改动，使用时需**重启 ComfyUI 并 Ctrl+F5**。不需要个人库迁移；旧未标记 subblock 按 Private 展示，不删除内容。正式服务、持久 8190、个人 Library/workflow 和外部 Agent 仓库不在本次发布操作范围内。
+
+### 2026-11-03：关闭父 Block 后尾部关闭项额外换行
+
+- 用户 `My_workflow/anima_workflow_3` 的 861 号 PLV4 Monaco、`i1175` Block 已只读核对。末尾两个关闭项保留 `,\n` 分隔符；父 Block 开启时它们是同行 decoration，关闭后旧 `textRun` 以 effective 全关为依据展开全部 sep，于是多出两处换行。修前独立 Chrome + 临时 Library 的合成场景精确复现，不是 Document 写入了新换行。
+- `block_view` 在祖先关闭时仍按子项自身 enabled 排列可见分隔符和 parked decoration。`prompt_text.parkedRunLayout` 仅重建显示分隔符，沿用 `runEnd` 的尾部空行/收括号布局处理；正文映射、原生输入、开关命令、Pool 和历史不变。原始 Document 的 lead 按次 render 懒建 ID 索引，不重复扫描各 run，不读写 Library。
+- 新 `test/manual/plv4_toggle_layout_browser_check.cjs` 仅接受 disposable LoRA fixture，真实鼠标开关 / Undo / Redo 覆盖尾部关闭项、内部及末尾空行、缩进、句号、下一子 Block、关闭祖父、全关闭、权重/Timing，共 **89 checks / errors=[]**；用户目标 Block 的内存副本另 **4 checks**，开关前后高度均 74.421875px，Source / Document 恢复一致，截图已目检。未把个人 prompt 写入公共回归脚本。
+- 现有 `plv4_prompt_text_test.mjs`（真实 Python backend）**17 passed / 1 failed**：Region terminal-lines 场景在编译结果 `json.dumps` 报 ndarray 不可序列化；替换为修改前 HEAD 的 prompt_text 运行同项仍失败，属于既有测试适配问题，未改产品或测试迎合。生产 ESM / CJS 语法与定向 whitespace 检查通过。
+- **仅前端，Ctrl+F5 生效，无需重启 ComfyUI**。未写个人 Library / workflow、未操作正式或持久 8190；既有工作区修改保留，无 commit/push。
+
+### 2026-11-01：Library subblock Public / Private 与默认折叠（取代内部块全部列树）
+
+- 用户最终规则：保存 Block / 完整 prompt 时，在同一个保存窗口用 tree 逐层选择 Public / Private。subblock 默认 Private，不自动命名；只有 Public 父级下才能继续公开后代，Public 必须具名且同级公开名唯一。Private 的所有后代都为 Private。Library 编辑页的每个普通 subblock Header 有切换按钮（青绿色 Public / 紫色 Private），未命名转 Public 提示名称；节点副本不显示按钮/色条，编译不读取这个属性。
+- `block_publication.py` / `.js` 用 `meta.library_visibility`，无额外 DB 行/表或启动迁移。`assets.catalog` 只投影完整 public 祖先链上的内嵌块，普通 get/id 仍能读取历史嵌套地址；旧未标记内容按 Private 显示，保留数据。`save_block` 不再调用会给所有内部节点生成 Block 1/2 的 `name_snapshot`；该函数只留给显式历史转换。默认私有不清除已有人工名字。只有从 Public 降级或显式保存选择 Private 时才移除对应生成路径头，保留正文/disabled/ID/独立来源。
+- Library scope 下每个完成的有效命令都统一归一化出版属性，覆盖 Move / Source / 插入等入口：移进 Private 的子树永远降为 Private，移出也不会悄悄恢复 Public，Undo 可恢复旧状态。`SetMetadata` 校验 scope、名字、根节点与 private 祖先；Node scope 拒绝此设置。纯 publication/name 命令不经过 Pool writer，仍由既有 `persist` 保存一次；asset_client 内容比较把缺省 visibility 与 private 视为相等，避免新建匿名私有块后每次 LocateDetails 都重新保存。首次保存的 choices 与 whole-node wrapping 共用一个 SaveLibrary 原子命令/撤销步。
+- Library 条目新出现时一律折叠，localStorage `xyz-plv4-library-expanded.v2` 只保存手动展开 ID；重载、浏览器重开、同地址 ComfyUI 重启恢复。Folder / Class / saved Block / Public 子 Block 均覆盖；搜索折叠是独立临时状态，不覆盖普通浏览。折叠状态不进入 Document 或历史。
+- 新 `test/t_plv4_publication_test.py` 13 项；合并 assets / Class / routes 定向 **48 passed / 1 deselected**。排除的旧 t76 loader 断言仍要求 V4 只有两个输出，现行有 metadata/masks，未迎合旧断言修改节点。Library / routing / session Node **35 passed**（排除已记录的 `candidate.canInsert` 旧桩错误）；未把有旧桩失败的 window 全集声称为绿。新 `test/manual/plv4_publication_browser_check.cjs` **23 checks / errors=[]**，覆盖真实保存树/命名/颜色/级联/Undo/Node 不显示/新建无名/只定位不重复保存/刷新折叠/临时搜索/小屏 Save 可见；原 auto-save cleanup **38**、原 ghost-click drag **68** 回归均绿。保存树与 Header 截图已目检，修正了新增按钮被原有 20px 按钮宽度挤压的问题。
+- **需要重启后端并 Ctrl+F5**。未写个人 Library / workflow、未操作用户 Chrome / DevTools、未重启正式服务或 8190。保留既有修改，无 commit/push。用户另给出的红色 cube/eye 截图确实是 SVG 变红；正式库 v2→v5 等变化确认删除已保存，颜色并非这里定义的未保存状态。隔离环境未复现红色根因，本轮未将其声称为已修复。
+
+### 2026-11-01：subblock 拖出后 Blocks 停留旧位置、before_id 卡住视图 / 窗口（已修复）
+
+- 用户提供 `My_workflow/anima_workflow_3` 的 861 号 PLV4 Monaco、`indoors, day, computer gaming chair` Block，以及 `before_id is not a child of the destination`。随后确认：先移入其他 Block、再移出即可复现，节点已经移出但 Blocks 未更新，Source / Preview / 关闭重开也失败。只读提取该工作流和 Chrome 对应源的本地自动草稿作 TEMP 副本；没有修改个人工作流、浏览器存储或 Library。
+- **已在真实 ComfyUI 精确复现**：Chair 移入另一 Block 末尾，再拖到父卡片顶部内侧约 8px。12px 命中容差会正确选中卡片外的插入线，但实际 mouseup 仍在父 header 内；浏览器在 source / target 的共同父卡片产生原生 click。`selectBlock` 的异步自动聚焦在 MoveBlock 请求中重新创建旧 DOM 上的 RunSession。MoveBlock 已成功、Node widget 已写回；`BlockView.render` 因 native field 仍挂载而跳过。旧 field 的 `beforeBlock=Chair` 已不是原父级子项，正文显示尾换行与新 range 也不同；后续 flush 发出虚假的 ReplaceText，并在 insert_anchor 的 before_id 校验失败。错误发生在后续正文提交，不是 MoveBlock 没保存。插入到正文中间的变体还可能把旧半段正文当成整段提交，必须避免此事件链。
+- **修复**：`BlockView.startDrag` 完成实际拖拽后，在 capture 阶段拦截当前 pointerup 同轮派生的左键原生 click，下一 task 即清除；未越过拖拽阈值的普通点击、键盘 click、后续真实点击不拦截。保持原落点、聚焦视图、Document / Pool / history 和后端 boundary / revision guards；不改成自动重试。此前 `context.focus` 的猜测已撤回，不能作为本修复原因。
+- 新 `test/manual/plv4_drag_click_browser_check.cjs` 用合成 Receiver / Chair、真实 CDP 鼠标事件，首次在修前轻量及真实 Comfy fixture 均失败（MoveBlock success、DOM 仍嵌套）；用户 Document 副本另精确复现 Source 的同一 before_id 错误。修后轻量 fixture **68 checks**、真实 CPU ComfyUI + 实际节点内 Monaco **68 checks** 均通过、errors=[]：末尾 / 中间插入、精确线 / header 内侧落点、0 / 180ms 响应延迟、数据与 DOM、只有两次 Move 历史、全文保留、Source / Preview、Undo / Redo、下一次真实点击 / 原生输入及撤销、关闭重开。用户 861 Document 副本另 **4 组**移入末尾再拖出通过（含正文待提交、顶部 / 末尾落点），Source / Preview 可用，active=null / errors=[]。早先 40 次只测插入线中心等简单落点，未覆盖原生共同祖先 click；不能替代本次验收。
+- Session / asset routing **16 passed**，原 drag 定向 **7 passed**（沿用已记录的旧 More 顺序断言排除），生产 ESM / CJS 语法、定向 diff 检查通过。不扩跑 Python / 模型推理。公共回归脚本不含用户的完整 prompt / Library 数据。
+- **仅前端，Ctrl+F5 加载修复，不需重启 ComfyUI**；刷新可丢弃已被旧输入框卡住的 UI 会话，实际完成的移动已经写入 Node。保留前面的 Library 自动保存与其他本地改动，无 commit/push；未操作正式服务 / 持久 8190 或个人数据。本轮 CPU fixture PID29856、轻量 fixture PID28512 已按完整命令行核验关闭；独立 Chrome 由脚本 finally 关闭。
+
+### 2026-11-01：Library Block 直接编辑自动保存 / Node 拖拽排查
+
+- 用户明确新的编辑边界：直接打开 Library Block 后，完成的修改（含删除 subblock）直接写库；Node 内仍是独立副本，只有显式覆盖才改来源。修前 disposable Chrome 的实际 More → Delete 能删正文，但后台 snapshot 和 Library 树仍保留子项，回归失败。
+- `libraryContextRequest` 为 Library session 提供可选 `persist`，沿用 `save_block` / WriteQueue 与版本检查；DocumentSession 在发布命令 / 历史前等待保存，Undo / Redo 也同步保存。保存拒绝时保留当前 Document 和两侧历史。Node request 没有此 hook。原生正文 / Source 的 deferred 草稿等 blur / flush → commitPool 才写 snapshot，避免逐字符写库；无效 Source 保留在会话，不覆盖有效库内容。打开父 / 子 Library Block 前先 flush，再读最新版本。
+- Library 的 Save 改为“另存为 Block”，直接保存独立副本，不改原 Library session 的身份 / 名称 / 来源。Details 的自来源不再显示“从库更新 / 覆盖回库”，状态栏说明自动保存。仍不创建独立内部 Block 记录，不级联删除其他独立来源，Node 副本不会跟着库编辑改变。双语 README 已更新。
+- 拖拽排查尚未确认用户报告的失败链路。最初将 `context.focus` 误当普通选中状态，实际它是“聚焦这个 Block”的独立视图，notebook 空白区归该视图根节点是既有语义；相关试验改动和单测已撤回，不能当作本次修复。保留现有 `dropTarget` / MoveBlock / revision guard，不加自动重试。
+- 定向 Node：Session + asset routing **16 passed**，原拖拽定向 **7 passed**（排除文档已记录的旧 More 菜单顺序断言），Library **18 passed**（原有 `candidate.canInsert is not a function` 测试仍失败，不改产品迎合旧桩）。新 `test/manual/plv4_move_cleanup_browser_check.cjs` 只接受 disposable LoRA fixture，独立 Chrome **38 checks passed / errors=[]**：真实 More Delete、树与数据库、Undo/Redo、关闭项、正文提交、单独打开子 Block 后重开父、无效 Source、Node 不自动覆盖与显式覆盖、另存副本、8 组真实鼠标拖出（头尾 / 空白区 / 未提交正文 / 快速松手）及单步撤销、版本冲突保留历史。拖拽测试是现有行为回归，不能据此宣称已修复“要移动两次”。生产 ESM / CJS 语法与定向 diff 检查通过。
+- 另启动一次性真实 CPU ComfyUI `52345`，scratch `TEMP/xyz-plv4-drag-f008177d8cac46d7a351456d0045f1e2`，实际 Monaco 节点 **40 次拖出**均单次成功、errors=[]：24 次保存后直接拖、16 次保存后从 Library 重新插入再拖，包含首/中/末子 Block、未提交正文、上/下落点、快速松手及 200ms 人工请求延迟。首次启动的模板弹窗曾拦截输入（没有拖拽 trace / 高光），关闭后重跑；该批无效操作不计入 40 次。`TEMP/xyz-real-drag-check.cjs` 留定向 trace 与截图。用户浏览器扩展未连接，未取得现场失败 trace；已询问失败时高光是 Document 还是 Block，以及是否有版本错误提示。
+- 仅前端，**Ctrl+F5 生效，不需重启 ComfyUI**。保留既有本地改动；未写个人 Library / workflow，正式和持久 8190 未动，无 commit/push。临时库和自有 Chrome 均与用户环境隔离，脚本 finally 关闭 Chrome。 本轮轻量 fixture PID45140、真实 CPU ComfyUI PID42484 已按完整命令行核验关闭。
+
+### 2026-10-31：Blocks Find 计入无法定位的 LoRA 名称
+
+- `BlockView.contents` 隐藏 `meta.lora_invocation` 固定调用项，只在 header 显示 LoRA 名称；`blockFindSpans` 仍收录该调用的源码字符，导致 occurrence 增加但 `showBlockMatch` 找不到正文 field。用户允许「高亮 header 或不计入」，采用后者，与 Blocks 仅搜索正文的既有边界一致。
+- 搜索遍历跳过固定 invocation，继续递归 LoRA Block 的可见触发词 / 子 Block；不按 `kind=lora` 全排除，普通正文直接写出的 LoRA 语法仍可搜索。Source 保留完整搜索与跳转；Blocks Replace All 不再替换隐藏的 LoRA 文件名。
+- 新增实际 Python Document / projection 的 Node 回归与真实 fixture LoRA Send 浏览器断言，均修前失败、修后通过。Text editing Node **13 passed**；独立临时 Library + 自有 Chrome **28 checks passed / errors=[]**，包括前一轮布局 20 项，以及隐藏 LoRA 排除、Source 定位、切回 Blocks、同名触发词计数 / 高亮、Replace All 保留文件名、Undo、关闭 LoRA 清除命中。生产 ESM / 测试脚本语法与定向 diff 检查通过。仅前端 **Ctrl+F5** 生效；未操作正式 / 持久 8190 / 个人数据，无 commit/push。
+
+### 2026-10-31：Blocks Find / Replace 输入框裁切
+
+- `showEditorFind` 在隐藏的 Source / 上次已隐藏的宿主中启动 Monaco Find；替换框宽度测成 0，带入新选区时输入镜像高度也可能测成 0，导致输入行和整个 widget 裁切。独立 Chrome 修前复现替换框仅 2px、重新带入查询时 textarea 高度 4px / widget 高度 39px，回归断言失败。
+- 借用的 widget 挂到可见 Blocks 后重新 layout 输入框，以实际 Find 宽度更新 Replace；展开 Replace 时重新测量其高度，ResizeObserver 随控件尺寸变化更新，dispose 断开。继续使用原 Monaco controller / 搜索范围 / Document 历史；Source 归还路径不变。新增依赖的私有 `_findInput` / `_replaceInput` 接口由 vendored API 检查覆盖，升级 Monaco 时复核。
+- Text editing Node **12 passed**（含实际 Python Region / Schedule 投影）；独立临时 Library fixture + 自有 Chrome **20 项**通过，errors=[]，覆盖两行尺寸 / 控件边界、真实输入 / Enter 导航 / Replace / Replace All、Undo / Redo、隐藏配置排除、关闭重开带入查询、折叠展开、多行输入、宽度 / 侧栏变化保留焦点及 Source 往返。浏览器脚本 `test/manual/plv4_find_browser_check.cjs` 只接受 disposable fixture，修后截图已查看；ESM / CJS 语法与定向 diff 检查通过。
+- 仅前端，**Ctrl+F5 生效，不需重启 ComfyUI**。保留原有本地修改；未操作正式 / 持久 8190 / 个人数据库或 workflow，无 commit/push。
+
+### 2026-10-29：Class 新增 Block 后打开的 Settings Pool 不刷新
+
+- 独立临时 Library 复现：保存绑定同一 Class 的另一个 Block 后，后端 candidates 已包含其 ID，Library revision 已更新，但 Settings 仍旧。`window.refreshLibraryBindings` 只要焦点在 Settings 内就完全跳过 render，没有失焦补刷新；这不是保存失败或候选数据丢失。另有 `LibraryPanel` 变更监听在 Library 容器 hidden（如切至 Masks）时跳过索引读取，同样导致 Settings 用旧 revision。
+- Library invalidation 始终交给现有 `DetailsPane.render({keepOwner:true})`；其 pointerGesture / mountGuard 继续保护按下的目标与未完成输入，必要时失焦补 mount。Library 容器隐藏但 Editor 可见时仍读取索引。沿用按 Library revision 的 Pool / source versions 缓存失效，不追加轮询，不改变 Document / enabled / Undo 或候选排除规则。
+- 修前 Chrome 复现 backend=true / visible=false / errors=[]；修后独立 fixture + 自有 Chrome **13 项**通过，errors=[]，覆盖有焦点控件、select 失焦补更新、名称草稿 / caret / DOM 身份、隐藏 Library、实际 pointerdown→更新→pointerup、新增 / 删除候选、Content / owner / enabled 和 history 保留。临时脚本 `%TEMP%/xyz-pool-refresh-{repro,check}.cjs`，无个人库 / workflow 或模型执行。
+- 新增 Window 消费端回归 **1 passed**；Library Node 定向 **18 passed**（排除已记录、发布 HEAD 可复现的 completion.canInsert 旧测试失败）。改动 ESM / 测试脚本语法与 diff 检查通过。保留目录树和 LoRA 动图改动；临时服务与自有 Chrome 已关闭，正式 / 持久8190未动，无 commit/push。仅前端，Ctrl+F5 生效。
+
+### 2026-10-29：恢复被 reset 撤掉的 LoRA 动图预览
+
+- Git 对象 `81bf052`（2026-10-18）已实现动图封面；reflog 记录 2026-10-19 17:45:35 -0400 reset 到 `b204244`，该提交不在当前 HEAD 祖先中，MP4 / WebM 识别与 video 渲染均丢失。此证据不能断言回退操作者 / 原因。此前仅恢复 `fe86f79` 的 LoRA 路径修复，10-29 发布仍遗漏动图。本轮只提取原五文件 patch，保留刚完成的目录树选择及其他本地修改，没有整体 reset / cherry-pick。
+- 恢复预览 `kind: image|video`：本地扩展名与 Civitai `type: video` / URL 后缀识别，显式 MP4 / WebM MIME（nosniff），前端 video 静音 / inline / loop；卡片悬停播放、离开暂停归零，详情自动播放，缩略图只显示首帧，GIF / WebP 保留 img。额外在换预览、重建列表 / 详情、关闭详情 / 浏览器时暂停视频，避免隐藏视频继续播放。
+- 先恢复原 t80 动图回归并确认当前实现失败（kind 缺失），再恢复实现后通过；t80 定向 **31 passed / 1 deselected**，排除先前已记录的 invalid-draft IS_CHANGED NaN 与旧 hash 断言冲突，未改缓存语义。LoRA Node **7 passed**。
+- 临时 LoRA fixture 新增可选 `--animated-previews`（仅临时目录，使用已装 imageio_ffmpeg / Pillow 生成 MP4 / WebM / GIF）；`test/manual/plv4_lora_media_browser_check.cjs` 对真实播放 / 循环 / 暂停 / 切换 / 重开及 HTTP Content-Type / 206 Range 共 **27 项**通过，errors=[]，截图已查看。目录树原浏览器脚本追加回归 **29 项**通过，errors=[]。不加载权重 / 采样，不访问个人库 / 工作流，不重启正式 / 持久8190；临时服务和自有 Chrome 已关闭，无 commit/push。**需重启 ComfyUI，再 Ctrl+F5，不能只刷新前端。**
+
+### 2026-10-29：Library 路径选择统一为可排序目录树
+
+- `library_dialogs.showLibraryPicker` 复用现有 Library modal / 图标 / 样式，将保存 Block / Document、Library 顶部新建 Folder / Class / Block 和加载 Document 的平铺路径 select 替换为单栏可折叠树；原移动、Class 绑定及 LoRA 内触发词移动共用。名称 / 保存方式仍在同一窗口；仅保存方式是 select，不再用 select 列出路径。
+- 目录树按合法目标及必要祖先剪枝，普通入口沿祖先排除隐藏 LoRA，只有 LoRA 内移动显式 includeHidden。同级纯按名称排序（不先分 kind），A→Z / Z→A 方向存 `xyz-plv4-destination-sort`，不会排序或改写 Library 数据。各层预先建立 parent index，保留稳定目标 ID、折叠 / 排序时的目标和滚动位置、完整路径与键盘导航；保存可选根目录，移动排除自身 / 后代及原位置。保存 linked subblock 时沿 parent_id 找存储 Folder。
+- 独立临时 LoRA fixture + 自有 Chrome **29 项真实鼠标 / 键盘与后端读写检查通过**，errors=[]，覆盖保存 / 覆盖 / Document 保存加载、三类新建、Class 绑定合法性、移动后代排除、LoRA 隐藏 Class、同名 Folder、双向排序 / 折叠保留选择、Enter / Tab / Escape、420px 布局；已查看保存窗口截图。脚本 `test/manual/plv4_library_picker_browser_check.cjs` 只接受该 disposable fixture，不操作个人库。
+- Library / LoRA Node 定向 **25 passed**，排除既有 completion 测试 `candidate.canInsert is not a function`；同一失败已用发布 HEAD 的临时 archive 独立复现。生产 ESM / 手动脚本语法及 diff 检查通过。不扩跑 Python / 模型采样；正式服务、持久 8190 和个人库 / workflow 未动，无 commit/push。仅前端，Ctrl+F5 生效。
 
 ### 2026-10-29：本地累积改动发布
 
@@ -442,15 +520,17 @@ Library 路由为 POST `/xyz/plv4/library/read`、`mutate`、`migrate`；读 act
 7. Region 子项头和 Schedule 共享边界不全在普通 node span 内，沿用已有 span/命令处理，不能只切 body。
 8. Preview 解析链接 seed 时共享 graphToPrompt promise，callback 用 resolvingInputs 阻止递归。后端计算型输入无法离线解析时明确报告，不能猜 seed。
 
-## Folder 池和副本
+## Class 池和 Library 副本
 
-一个 Block 最多有一个 `meta.pool`，子项不继承候选列表。Folder 内为散装 tag、保存 Block 和子 Folder；嵌入 subblock 是 owning snapshot 内的真实子树，不是独立指针。稳定来源 ID 与版本用于显式更新/覆盖，完整路径用于展示和 Source 标签。
+一个 Block 最多有一个指向 Class 的 `meta.pool`，子项不继承候选列表。Folder 整理 Folder/Class/保存 Block，Class 只容纳 Class/tag；Pool 通过绑定元数据反查显式保存的 Block，与存放位置无关。嵌入 subblock 是 owning snapshot 内的真实子树，不是独立指针。稳定来源 ID 与版本用于显式更新/覆盖，完整路径用于展示和 Source 标签。
 
-同一父 Folder 的 Folder/Block，以及同一 Block 的 subblock，名称唯一；不同父级允许同名。新增、重命名、移动和保存冲突均拒绝并回滚。未命名 subblock 保存时获唯一默认名；迁移中的显式消歧保留原内容和 ID。不能靠首次路径匹配掩盖重名。
+同一父级的 Folder/Class/保存 Block 名称唯一；Public subblock 必须具名且同级公开名唯一，Private subblock 不要求名称，也不自动命名。新增、重命名、移动和保存冲突均拒绝并回滚。公开路径只经过连续 Public 祖先；既有未标记 subblock 按 Private 展示，保留原内容和 ID，不能靠首次路径匹配掩盖重名。
 
-自动收录只收 tag，且只增不减。在完成输入后提交，写到绑定本层；递归经过未绑定子 Block，遇到自有 pool 的子 Block 停止。查重扫描整棵绑定子树，含保存 Block 内关闭 tag。打开 workflow、载入 Document、Undo/Redo 只建立 observation 基线，不恢复用户手工删掉的池 tag。
+自动收录只收 tag，且只增不减。在完成输入后提交，写到绑定 Class；递归经过未绑定子 Block，遇到自有 pool 的子 Block 停止。与该 Class 子树中的散装 tag 查重，候选保存 Block 的内容不抑制收录。打开 workflow、载入 Document、Undo/Redo 只建立 observation 基线，不恢复用户手工删掉的池 tag。
 
-散装 tag 的相同祖先链不能重复：添加到子 Folder 时从祖先移下；子孙已有时父 Folder 添加拒绝；不同分支可重复；保存 Block 内容不受此约束。Folder 移动造成祖先链冲突时事务拒绝，非空删除保持保守拒绝。Library tag 身份是原子文本身份，不与候选展示匹配混为一谈。
+散装 tag 的相同 Class 祖先链不能重复：添加到子 Class 时从祖先移下；子孙已有时父 Class 添加拒绝；不同分支可重复；保存 Block 内容不受此约束。移动造成祖先链冲突时事务拒绝。Folder/Class 删除使用明确确认并删除其包含内容。Library tag 身份是原子文本身份，不与候选展示匹配混为一谈。
+
+直接编辑 Library Block 时，完成的有效修改经既有版本检查自动保存，Undo/Redo 同步写库；Node 内是独立副本，显式覆盖才更新来源。无效 Source 草稿保留在编辑会话，不能覆盖有效快照。Library 的另存为创建独立副本。
 
 Content/Pool 分离是最终方案，早期合并单区设计作废：
 
@@ -459,8 +539,8 @@ Content/Pool 分离是最终方案，早期合并单区设计作废：
 - prompt 候选匹配忽略外层 Weight/Schedule，并按展示统一空格/下划线；Block 按来源 ID 匹配。扫描未绑定子树，遇到其他池绑定停止。这只是加入状态和防重复，不改变库的 tag 去重。
 - 保存 Block 候选后代仅可折叠只读预览；加入后从 Content 编辑。poolPending 串行提交 ＋，在提交时重读 projection，防连续点击同文候选产生重复。
 - 类型筛选与未使用筛选独立；全部展开/折叠、滚动和筛选按文档/目标保留。
-- 子 Folder ＋ subblock：绑定该层，填充本层散装 tag，默认 enabled，不自动保存。Folder 插入 handle 则创建空的绑定 Block；不再拖入直接改目标绑定。
-- Folder 灰色目录，Block 立方体/蓝色框，Prompt 标签/轻量竖排；加入状态统一绿色侧标与徽标，不区分已添加项的启停。
+- Subclass 的 ＋内容 合并整棵子树散装 tag；＋子 block 创建绑定该层的新子块并填入这些 tag，默认 enabled，不包括候选 Block 内容。Node 中插入不自动保存到库；Library 编辑仍遵守自动保存。Class 插入 handle 创建空的绑定 Block；不再拖入直接改目标绑定。
+- Folder/Class/Block 使用各自图标与配色；加入状态统一绿色侧标与徽标，不区分已添加项的启停。
 
 ## 窗口、输入和搜索的易错点
 

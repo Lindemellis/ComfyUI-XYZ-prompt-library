@@ -16,11 +16,20 @@
 | **Krita 联动** | 从 Krita 获取图片或遮罩、拆分颜色区域、打开文件，以及把生成结果作为图层或文档送回 Krita。 | [Krita](krita_nodes/README_zh.md) |
 | **Cache Slot** | 把图片写入命名槽，在之后的运行中读取。 | [Cache](cache_nodes/README_zh.md) |
 | **Inpaint RGBA** | 把 Inpaint Crop and Stitch 的结果变成位置正确的透明 RGBA 图层。 | [源码](inpaint_nodes/) |
-| **ComfyUI Agent 联动** | 为独立的 comfyui-mcp 面板/编排器提供本地启动器和安全边界。 | [Agent](agent_nodes/README.md) |
+| **ComfyUI Agent 联动** | 在 Agent 侧栏启动并连接服务、切换提示词预设；保留 XYZ 菜单兼容入口。 | [Agent](agent_nodes/README.md) |
 
 Prompt Library V2 和早期原创 LLM 提示词助手已经退役。个人 PLv2 数据目录不会被删除；[一次性 V2 → V3 迁移工具](prompt_library_v3/README.md#migrating-from-v2)继续保留。
 
 V3 独立 Editor／Library 不再启动。旧 workflow 节点、共用语言和个人资料库保留；V3 Library 仍可通过 V4 的明确入口备份导入。新工作流使用 V4 节点。
+
+## 2026-11-03 更新
+
+- **Library：**直接打开库内 Block 后，完成的修改及撤销／重做自动保存；Node 副本仍须显式覆盖。subblock 默认 Private，Public 子块显示在树中；手动折叠状态持久保存，目的地选择统一使用可排序目录树。
+- **LoRA 与 Gallery：**恢复 LoRA 动图预览；Gallery 详情页新增可折叠的 Browse 列表，沿用主页面筛选与排序。
+- **Blocks：**修复拖出子块后内容停留旧位置／视图卡住、查找替换框裁切、隐藏 LoRA 名称计入查找、Library 更新后 Pool 不刷新，以及关闭父块多出换行。
+- **Agent：**现有侧栏内提供服务与预设控制。一键连接需要配套的独立 panel；外部后台技能及 fork 更新不包含在本仓库中，详见 [Agent 联动说明](agent_nodes/README.md)。
+
+更新后需重启 ComfyUI 并按 **Ctrl+F5**。具体行为、验证范围及已知限制见 [V4 手册](prompt_library_v4/README_zh.md)与[维护说明](prompt_library_v4/DEVELOPMENT.md)。
 
 ## 安装
 
@@ -58,7 +67,7 @@ V3 独立 Editor／Library 不再启动。旧 workflow 节点、共用语言和�
 
 顶栏提供 XYZ Gallery，以及 **XYZ Tools** 菜单中的 V4 编辑器、TagDB 维护、设置、Krita 和可选 Agent 启动器。提示词节点的 **Editor** 按钮打开 V4 窗口，已弃用的 V3 节点继续兼容。
 
-V4 将有序 **Content** 和可选 **Pool** 候选分开：用 **+** 添加，在 Content 编辑或关闭，显式保存常用 Block。单击 Library 浏览共用一个临时标签；编辑或双击后常驻。拖拽、搜索、Region / Schedule 设置和迁移见 [V4 手册](prompt_library_v4/README_zh.md)。
+V4 将有序 **Content** 和可选 **Pool** 候选分开：用 **+** 添加，在 Content 编辑或关闭，显式保存 Node 中的常用 Block；直接打开 Library Block 后，完成的修改自动保存。单击 Library 浏览共用一个临时标签；编辑或双击后常驻。拖拽、搜索、Region / Schedule 设置和迁移见 [V4 手册](prompt_library_v4/README_zh.md)。
 
 Settings 的 Content 提供 **Disable all / Enable all**，批量启停全部嵌套内容，每次操作可一步撤销。Pool 的 Subclass 行提供 **＋内容**，按保存 Block 的去重规则将整棵子树的散装 tag 合并到当前 Block；也可用 **＋子 block** 插入绑定该 Subclass 的新子 Block。合并时已有 tag 保持顺序与开关状态，不包含候选 Block 的内容。
 

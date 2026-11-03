@@ -189,6 +189,7 @@ AVG 平均的是文本编码结果，不产生 AND 那样的多路完整去噪�
 从 **XYZ Tools → Prompt Library V4 — LoRA Browser**，或 Editor / Library 的 **LoRA** 按钮打开。浏览器不依赖 LoRA Manager，也不会自行加载模型。
 
 - 左侧显示 ComfyUI 配置的全部 LoRA 模型目录及子目录，包括额外模型路径。支持名称 / 路径搜索和分页。
+- 本地 MP4 / WebM 及 Civitai 视频预览支持动图：卡片悬停时静音循环播放，移开后暂停并回到首帧；详情自动循环，缩略图显示首帧。切图或关闭详情 / 浏览器会暂停旧视频。GIF / 动态 WebP 继续按图片显示。
 - 卡片显示预览图，并提供 **Send**，无需打开详情。点击卡片查看多张预览图和触发词；**Open in Civitai** 默认打开 **civitai.red**，有版本资料时定位对应版本。
 - 顶部选择当前 workflow 的 PLv4 节点，默认当前编辑节点。Send 在该节点顶层末尾追加 **LoRA block**，一次撤销；重复发送定位已有 block，重新启用关闭的祖先和 block，保留权重、内容和位置。
 - LoRA block 绑定自己的触发词 Class。在详情页展开 **触发词 Class** 即可编辑；各子 Class 可独立折叠。触发词默认作为 **Pool 候选**，从 Pool 的 ＋ 选择需要的内容，也可以直接输入或修改正文。Class 支持增删改 tag、外观等子 Class；Pool 编辑不覆盖已有 workflow 内容。
@@ -209,7 +210,9 @@ LoRA 本身作用于整个模型；放入 Region 时，区域限制的是其触�
 
 ## Library：Folder、Class 和保存的 Block
 
-树中每层固定按 **Class → Folder → Block** 排列，同类型内按名称字母排序，忽略大小写。移动和绑定选择器采用同样的顺序。
+Library 主树中每层固定按 **Class → Folder → Block** 排列，同类型内按名称字母排序，忽略大小写。
+
+保存 Block / Document、新建对象的位置、加载 Document、移动及绑定 Class 都使用可折叠的目录树窗口。点击名称选择目标，箭头展开 / 折叠；底部显示完整目标路径。**A → Z / Z → A** 切换各层同级对象的名称字母升序 / 降序，忽略大小写，并记住选择器的排序方向；切换排序或折叠不改变已选目标。只有合法目标可确认；保存位置只列 Folder，Class 绑定只接受 Class。支持方向键浏览、Enter 选择、Escape 取消。LoRA 内移动触发词也使用此窗口，可访问其隐藏的触发词 Class。
 
 **Folder** 只整理资产，容纳子 Folder、Class 和保存的 Block；不能存放散装 prompt，也不能绑定为池。Folder 保留文件夹图标。
 
@@ -217,13 +220,19 @@ LoRA 本身作用于整个模型；放入 Region 时，区域限制的是其触�
 
 **Block** 保存有序的 prompt / subblock 组合，点击后使用与节点相同的 Blocks 编辑器。存放在哪个 Folder，与绑定哪个 Class 相互独立。
 
-Library 树显示 Folder、Class、保存 Block 及其内部 subblock；散装 prompt 在 Class 页面编辑。点击 Folder 名称直接折叠 / 展开，不打开详情页或标签页；新建、重命名和移动等操作从右键菜单进行。Class 页面编辑 prompt，提供添加 Subclass / prompt。Block 的内部子块不自动成为独立保存资产。
+Library 树显示 Folder、Class、保存的 Block，以及其中明确设为 **Public** 的 subblock。所有新条目默认折叠；之后手动展开／折叠的状态会保留，刷新页面、关闭重开浏览器或重启同一地址的 ComfyUI 后仍有效。搜索时的临时展开不覆盖普通浏览的折叠状态。
+
+subblock 默认 **Private**，只保存在父 Block 中，不出现在 Library 树中，也不自动生成名称。首次保存 Block 或完整 prompt 时，保存窗口提供树列表，逐层设置 Public / Private；只有 Public 父块下面才能继续设置子级可见性，Private 的所有后代都为 Private。Public subblock 必须有名称，同级公开名称不能重复；它仍属于父 Block，不是独立数据库资产。
+
+从 Library 打开 Block 后，subblock Header 有 **Public / Private** 切换按钮，分别用青绿色／紫色标示。未命名块切换 Public 时会要求输入名称；设为 Private（包括移进 Private 父块）会将后代一并设为 Private，移出后不会自动恢复 Public，可以撤销。Node 中的副本不显示这些按钮或颜色；可见性不影响 Node 的提示词编译。旧库未明确设置的 subblock 按 Private 显示，原有内容与已关闭项保留。
+
+散装 prompt 在 Class 页面编辑。点击 Folder 名称直接折叠／展开，不打开详情页或标签页；新建、重命名和移动等操作从右键菜单进行。Class 页面提供添加 Subclass / prompt。
 
 Class 和每个 Subclass 都有页内输入框：输入多个 tag 后点击 **Add**，英文或中文逗号按提示词语法分隔，括号和 LoRA 调用保留。添加失败保留输入。移动和 Block 绑定 Class 使用同一套目录树、图标列表和路径导航；绑定窗口支持解除绑定。删除确认只有 **取消 / 删除**，删除 Folder 或 Class 会连同其中内容一起删除。展开、折叠和刷新 Library 保持滚动位置。
 
 LoRA 的触发词池是 Class，包含的 Subclass 同样属于该 LoRA。暂不在普通 Library 树、搜索、目的地选择和 Source Library 路径补全中显示它们；保存的 LoRA Block 也隐藏。LoRA 浏览器仍可编辑触发词 Class，节点的固定绑定和 Pool 正常使用。
 
-同级 Folder / Class / Block 和同级 subblock 名称不能重复，完整路径唯一。只压缩同类型的空单子层级，不跨 Folder / Class 边界合并。Class / Block 单击共用一个斜体临时标签；编辑或双击固定标签。Class 的 prompt 编辑即时保存；Block 的正文修改显式保存才写回库。
+同级 Folder / Class / 保存 Block 和同级 Public subblock 名称不能重复，公开路径唯一；Private subblock 不要求名称。只压缩同类型的空单子层级，不跨 Folder / Class 边界合并。Class / Block 单击共用一个斜体临时标签；编辑或双击固定标签。直接编辑 Library Block 时，完成的修改自动保存；Node 副本仍须显式覆盖才写回库。
 
 旧 Folder 池从 **Library ＋ 菜单 → 转换旧 Folder 池** 显式升级，转换前保存 SQLite 备份。含 prompt、补全或已有绑定的池及其祖先转为 Class，保留原 ID；整理用目录保留 Folder。混合目录增加外层 Folder，Block 移到整理目录。绑定的稳定 ID、正文、关闭项和编译规则保留。启动不会自动执行这项内容转换。
 
@@ -240,7 +249,7 @@ Content、Pool prompt 及候选 Block 的展开预览共用自动补全 / relate
 - 已添加项持续显著标记，包括关闭的项；Class、Block、Prompt 仍有各自明确的样式。
 - 支持**全部展开 / 折叠**，以及可组合的独立筛选：类型（全部 / Prompt / Block）与使用状态（全部 / 未添加）。
 - 展开候选 Block 只读预览；加入后的副本从 Content 编辑。
-- Subclass 的 **＋内容** 将它及全部后代 Subclass 的散装 tag 直接合并到当前 Block，复用保存 Block 的去重规则；已有项保持位置和启用状态。**＋子 block** 则新建绑定该 Subclass 的子 Block，装入整棵子树的散装 tag 并默认启用。不包含候选 Block 的内容，不自动保存到库；两种插入均可整体撤销。
+- Subclass 的 **＋内容** 将它及全部后代 Subclass 的散装 tag 直接合并到当前 Block，复用保存 Block 的去重规则；已有项保持位置和启用状态。**＋子 block** 则新建绑定该 Subclass 的子 Block，装入整棵子树的散装 tag 并默认启用。不包含候选 Block 的内容；在 Node 中插入不会自动保存到库，两种插入均可整体撤销。
 
 从 Class 的专用插入 handle 拖到编辑器，会在目标位置新建**绑定该 Class 的空 Block**；拖到 Block 内部则创建子 Block。已有 Block 的绑定从设置显式修改。保存 Block 保留**保留结构**和**只插 prompts**两种插入方式。
 
@@ -254,7 +263,9 @@ Pool 只展示已保存的 Library Block，工作流临时块和未单独保存�
 
 中间栏顶部的 **保存为 Block** 将当前节点的全部内容保存到 Library。只有一个完整 Block 时直接保存；散装 prompt、多个 Block 或空节点会先包成一个 Block，保留子项 ID、顺序和关闭状态。取消保存不改变结构；包裹和保存可一步撤销。已有库来源可选择覆盖或另存，完整 Document 仍使用原有独立保存入口。
 
-Library 插入的是带来源标记的独立副本。**从库更新**采用保存内容；**覆盖回库**显式保存本地修改。其他副本不自动变化。库内子 Block 是真实包含的快照，不自动单独持久化、不互相引用。并发保存的版本冲突会报错，避免静默覆盖。
+直接打开 **Library Block** 编辑时，完成的修改自动保存到库，删除 subblock 也会更新库内结构；撤销 / 重做同步写回。文字草稿在失焦、切换视图或标签时提交，无法解析的 Source 草稿保留在当前编辑会话。Library 编辑器的 **另存为 Block** 创建独立副本。
+
+Library 插入到 **Node** 的是带来源标记的独立副本。**从库更新**采用保存内容；**覆盖回库**显式保存本地修改。其他副本不自动变化。库内子 Block 是真实包含的快照，不自动单独持久化、不互相引用。并发保存的版本冲突会报错，避免静默覆盖。
 
 路径用点号连接，如 `画师.厚涂.暖色组合`；Source 沿用 `[完整路径]: { ... }`。来源通过稳定 ID 识别，重命名后显示当前路径；编译只读取文档里已经展开的内容，不查库。
 

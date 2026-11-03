@@ -117,6 +117,8 @@ export class DocumentSession {
       if (this._disposed) return;
       if (result) {
         if (result.state.revision !== this.revision + 1) throw new SessionError('stale_response', 'unexpected pool sync revision');
+        await this.request.persist?.(result);
+        if (this._disposed) return;
         this.state = clone(result.state); this.projection = clone(result.projection);
         // Source adoption completes the current typing operation, not another
         // undo step. Pool additions never delete library tags during undo.
@@ -168,6 +170,10 @@ export class DocumentSession {
     if (result.state.revision !== this.revision + 1) {
       throw new SessionError('stale_response', 'unexpected document revision in response');
     }
+    // Library editors persist before publishing the edit/history. Workflow
+    // sessions have no persistence hook and remain independent local copies.
+    await this.request.persist?.(result, command);
+    if (this._disposed) throw new SessionError('disposed', 'editing session has been disposed');
     const changed = JSON.stringify(result.state.doc) !== JSON.stringify(this.state.doc);
     if (changed) {
       this.past.push(before);
@@ -184,32 +190,36 @@ export class DocumentSession {
     return result;
   }
 
-  async _restore(snapshot, reason) {
+  async _restore(snapshot, reason, updateHistory) {
     const revision = this.revision + 1;
-    this.state = clone(snapshot.state);
-    this.state.revision = revision;
-    this.state.doc.next_id = Math.max(this._idFloor, this.state.doc.next_id);
+    const restored = clone(snapshot);
+    restored.state.revision = revision;
+    restored.state.doc.next_id = Math.max(this._idFloor, restored.state.doc.next_id);
+    restored.projection.revision = revision;
+    await this.request.persist?.(restored);
+    if (this._disposed) throw new SessionError('disposed', 'editing session has been disposed');
+    this.state = restored.state;
     this._pendingPool = false;
-    this.projection = clone(snapshot.projection);
-    this.projection.revision = revision;
+    this.projection = restored.projection;
     await this.request.observe?.(this);
+    updateHistory();
     this._emit(reason);
     return this.state;
   }
 
   undo() {
-    return this._enqueue(() => {
+    return this._enqueue(async () => {
       if (!this.canUndo) return false;
-      this.future.push(this._snapshot());
-      return this._restore(this.past.pop(), 'Undo');
+      const before = this._snapshot();
+      return this._restore(this.past.at(-1), 'Undo', () => { this.future.push(before); this.past.pop(); });
     });
   }
 
   redo() {
-    return this._enqueue(() => {
+    return this._enqueue(async () => {
       if (!this.canRedo) return false;
-      this.past.push(this._snapshot());
-      return this._restore(this.future.pop(), 'Redo');
+      const before = this._snapshot();
+      return this._restore(this.future.at(-1), 'Redo', () => { this.past.push(before); this.future.pop(); });
     });
   }
 

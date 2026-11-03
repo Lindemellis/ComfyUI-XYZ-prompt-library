@@ -104,6 +104,17 @@ export async function showEditorFind(pane, container, replace, onMatch, { search
   // to attach the widget to the hidden Source editor when its view is rebuilt.
   pane.editor.removeOverlayWidget(widget);
   container.replaceChildren(node); container.hidden = false;
+  // start() measured the widget inside hidden Source (or its hidden previous
+  // host). Re-measure the inputs only after mounting them in visible Blocks.
+  // Source's zero-width layout also skips its usual replacement-width update.
+  const layout = () => {
+    if (container.hidden) return;
+    widget._replaceInput.width = widget._findInput.domNode.getBoundingClientRect().width;
+    widget._findInput.inputBox.layout();
+    if (findState.isReplaceRevealed) widget._replaceInput.inputBox.layout();
+  };
+  const resize = new ResizeObserver(layout);
+  resize.observe(node);
   const match = () => {
     // Highlighting a native contenteditable selection can move focus away from
     // Find. Keep its query/replace input and caret while showing Block matches.
@@ -135,15 +146,17 @@ export async function showEditorFind(pane, container, replace, onMatch, { search
   };
   container.addEventListener('keydown', keydown, true);
   const cursor = pane.editor.onDidChangeCursorSelection(match);
-  const state = findState.onFindReplaceStateChange(() => {
+  const state = findState.onFindReplaceStateChange(event => {
     if (!findState.isRevealed) { container.hidden = true; onClearMatch(); }
-    else refreshScope();
+    else { refreshScope(); if (event?.isReplaceRevealed) layout(); }
     if (findState.matchesCount === 0) onClearMatch();
   });
+  layout();
   replace ? widget.focusReplaceInput() : widget.focusFindInput();
   refreshScope();
   match();
   return { refreshScope, dispose() {
+    resize.disconnect();
     cursor.dispose(); state.dispose(); container.hidden = true;
     onClearMatch();
     container.removeEventListener('keydown', keydown, true);

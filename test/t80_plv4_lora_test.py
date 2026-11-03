@@ -493,3 +493,20 @@ def test_lora_folder_separators_follow_this_machine():
     assert ir.native_lora('<loractl:a/b:1>', '\\') == r'<loractl:a\b:1>'
     out = compile_text('<lora:anima/clothing/x.safetensors:1>, cat', 1, 'couple').text
     assert ir.native_lora('<lora:anima/clothing/x.safetensors:1>') in out
+
+
+def test_animated_covers_are_served_as_video(browser):
+    # LoRA Manager stores a Civitai video cover as `<stem>.mp4`; Civitai marks
+    # remote clips with `type: video` (the URL suffix is only a fallback).
+    service, _, root = browser
+    folder = root / 'characters'
+    (folder / 'demo.preview.png').unlink(); (folder / 'demo.2.webp').unlink()
+    (folder / 'demo.mp4').write_bytes(b'local clip')
+    (folder / 'demo.metadata.json').write_text(json.dumps({'preview_url': str(folder / 'demo.mp4'), 'civitai': {'images': [
+        {'url': 'https://image.civitai.com/x/original=true/1.mp4', 'type': 'video'},
+        {'url': 'https://image.civitai.com/x/2.jpeg', 'type': 'video'},
+        {'url': 'https://image.civitai.com/x/3.webm'},
+        {'url': 'https://image.civitai.com/x/4.jpeg', 'type': 'image'}]}}))
+    info = service.list()['items'][0]
+    assert [(image['local'], image['kind']) for image in info['images']] == [(True, 'video'), (False, 'video'), (False, 'video'), (False, 'video'), (False, 'image')]
+    assert service.image(info['id'], 0).name == 'demo.mp4'

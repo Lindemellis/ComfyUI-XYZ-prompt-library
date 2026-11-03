@@ -1,5 +1,6 @@
 import { app } from '../../../scripts/app.js';
 import { api } from '../../../scripts/api.js';
+import { mountAgentControls, installAgentControlsStyle } from './agent/sidebar_controls.js';
 
 // One button instead of a terminal. The comfyui-mcp sidebar panel cannot start
 // its own orchestrator — that pack is published to the Comfy Registry, which
@@ -306,4 +307,26 @@ window.xyzAgent = {
   status: () => get('/xyz/agent/status'),
 };
 
-app.registerExtension({ name: 'xyz.agent.launcher' });
+app.registerExtension({
+  name: 'xyz.agent.launcher',
+  setup() {
+    installAgentControlsStyle();
+    const mounted = new Map();
+    let scheduled = false;
+    const sync = () => {
+      scheduled = false;
+      for (const [root, controls] of mounted) {
+        if (!root.isConnected) { controls.dispose(); mounted.delete(root); }
+      }
+      for (const root of document.querySelectorAll('.cmcp-root')) {
+        if (!mounted.has(root)) mounted.set(root, mountAgentControls(root, {
+          fetchApi: api.fetchApi.bind(api), openAdvanced: show,
+        }));
+      }
+    };
+    new MutationObserver(() => {
+      if (!scheduled) { scheduled = true; queueMicrotask(sync); }
+    }).observe(document.body, { childList: true, subtree: true });
+    sync();
+  },
+});

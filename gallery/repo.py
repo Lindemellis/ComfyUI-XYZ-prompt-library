@@ -78,6 +78,7 @@ __all__ = [
     "TOTAL_ESTIMATE_CAP",
     "get_image",
     "list_images",
+    "browse_images",
     "folder_tree",
     "neighbors",
     "list_missing_metadata_targets",
@@ -1852,16 +1853,6 @@ def _sort_column(key: str) -> str:
     raise ValueError(f"unknown sort key: {key!r}")
 
 
-def _cursor_null_sentinel(key: str) -> Any:
-    # ``file_size`` / ``created_at`` can be NULL (rare, but possible on
-    # header-broken files). ``ORDER BY col`` in SQLite places NULLs
-    # first in ASC and last in DESC; for cursor stability we normalise
-    # NULLs to a deterministic sentinel on both sides of the comparison.
-    if key in ("name", "folder"):
-        return ""
-    return 0
-
-
 def _encode_cursor(sort_val: Any, last_id: int) -> str:
     raw = json.dumps({"v": sort_val, "id": int(last_id)},
                      separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -1876,6 +1867,20 @@ def _decode_cursor(token: str) -> Tuple[Any, int]:
     raw = base64.urlsafe_b64decode((token + pad).encode("ascii"))
     obj = json.loads(raw.decode("utf-8"))
     return obj["v"], int(obj["id"])
+
+
+def _cursor_predicate(column: str, value: Any, image_id: int, greater: bool):
+    """Keyset boundary matching SQLite's NULL-first ASC ordering exactly."""
+    op = ">" if greater else "<"
+    if value is None:
+        sql = f"({column} IS NULL AND image.id {op} ?)"
+        if greater:
+            sql = f"({sql} OR {column} IS NOT NULL)"
+        return sql, [int(image_id)]
+    sql = f"({column} {op} ? OR ({column} = ? AND image.id {op} ?))"
+    if not greater:
+        sql = f"({sql} OR {column} IS NULL)"
+    return sql, [value, value, int(image_id)]
 
 
 def _folder_row(
@@ -2488,6 +2493,7 @@ def list_images(
     sort: Optional[SortSpec] = None,
     cursor: Optional[str] = None,
     limit: int = DEFAULT_PAGE_SIZE,
+    include_total: bool = True,
 ) -> ListPage:
     """Cursor-paged image listing.
 
@@ -2496,6 +2502,8 @@ def list_images(
     safe — newly-inserted rows whose ``(sort_val, id)`` compare greater
     than the current cursor show up on a future page; rows deleted
     below the cursor are simply skipped (cf. TASKS T09 tests #2/#3).
+    ``include_total=False`` skips the bounded count; total fields are unused
+    for continuation pages.
     """
     flt = filter or FilterSpec()
     srt = sort or SortSpec()
@@ -2518,19 +2526,10 @@ def list_images(
                 last_val, last_id = _decode_cursor(cursor)
             except Exception as exc:
                 raise ValueError(f"invalid cursor: {exc!r}") from exc
-            # COALESCE on sort_col mirrors the NULL-sentinel applied at
-            # cursor-emit time; keeps (sort_val, id) monotone across rows
-            # where the sort column is NULL (file_size / created_at).
-            null_default = _cursor_null_sentinel(srt.key)
-            op = ">" if ascending else "<"
-            cursor_clause = (
-                f" AND (COALESCE({sort_col}, ?) {op} ? "
-                f"OR (COALESCE({sort_col}, ?) = ? AND image.id {op} ?))"
+            predicate, cursor_params = _cursor_predicate(
+                sort_col, last_val, last_id, ascending,
             )
-            cursor_params = [
-                null_default, last_val,
-                null_default, last_val, int(last_id),
-            ]
+            cursor_clause = " AND " + predicate
 
         sql = (
             _IMAGE_SELECT
@@ -2550,23 +2549,23 @@ def list_images(
         if has_more and page_rows:
             last_row = page_rows[-1]
             raw_val = last_row[_sort_col_key(srt.key)]
-            if raw_val is None:
-                raw_val = _cursor_null_sentinel(srt.key)
             next_cursor = _encode_cursor(raw_val, int(last_row["id"]))
 
         # Bounded count — see TOTAL_ESTIMATE_CAP docstring.
-        count_sql = (
-            "SELECT COUNT(*) FROM ("
-            "SELECT image.id FROM image "
-            "LEFT JOIN folder ON folder.id = image.folder_id "
-            f"WHERE {where_sql} LIMIT ?)"
-        )
-        count_params = list(where_params) + [TOTAL_ESTIMATE_CAP + 1]
-        (total_raw,) = conn.execute(count_sql, count_params).fetchone()
-        total_int = int(total_raw)
-        approximate = total_int > TOTAL_ESTIMATE_CAP
-        if approximate:
-            total_int = TOTAL_ESTIMATE_CAP
+        total_int, approximate = 0, False
+        if include_total:
+            count_sql = (
+                "SELECT COUNT(*) FROM ("
+                "SELECT image.id FROM image "
+                "LEFT JOIN folder ON folder.id = image.folder_id "
+                f"WHERE {where_sql} LIMIT ?)"
+            )
+            count_params = list(where_params) + [TOTAL_ESTIMATE_CAP + 1]
+            (total_raw,) = conn.execute(count_sql, count_params).fetchone()
+            total_int = int(total_raw)
+            approximate = total_int > TOTAL_ESTIMATE_CAP
+            if approximate:
+                total_int = TOTAL_ESTIMATE_CAP
     finally:
         conn.close()
 
@@ -2582,6 +2581,101 @@ def _sort_col_key(key: str) -> str:
         "size":   "file_size",
         "folder": "folder_line_header",
     }[key]
+
+
+def browse_images(
+    *, db_path: _PathArg, filter: Optional[FilterSpec] = None,
+    sort: Optional[SortSpec] = None, anchor_id: Optional[int] = None,
+    cursor: Optional[str] = None, direction: str = "after", limit: int = 40,
+) -> dict:
+    """Small bidirectional thumbnail window; no OFFSET, count or prompt payload.
+
+    Anchor lookup seeks directly to a media item, even deep in a large library.
+    Per-item cursors let the browser discard distant pages and fetch them again.
+    A missing/filtered-out anchor falls back to the start of the filtered set.
+    """
+    if direction not in ("before", "after"):
+        raise ValueError("direction must be before or after")
+    if cursor and anchor_id is not None:
+        raise ValueError("cursor and anchor_id are mutually exclusive")
+    limit = max(2, min(int(limit), 80))
+    srt = sort or SortSpec()
+    conn = _db.connect_read(db_path)
+    try:
+        conn.execute("BEGIN")  # Anchor and both sides share one WAL snapshot.
+        where, params = _build_filter(conn, filter or FilterSpec())
+        column = _sort_column(srt.key)
+        ascending = srt.dir == "asc"
+        base = "FROM image LEFT JOIN folder ON folder.id = image.folder_id"
+        select = (
+            "SELECT image.id, image.filename, image.relative_path, image.media_kind, "
+            "image.width, image.height, image.duration_ms, image.mtime_ns, "
+            f"image.favorite, {column} AS sort_value " + base
+        )
+
+        def read_side(boundary, forward, count):
+            greater = ascending if forward else not ascending
+            order = "ASC" if greater else "DESC"
+            clause, bound_params = "", []
+            if boundary is not None:
+                predicate, bound_params = _cursor_predicate(
+                    column, boundary[0], boundary[1], greater,
+                )
+                clause = " AND " + predicate
+            rows = conn.execute(
+                select + f" WHERE {where}" + clause
+                + f" ORDER BY {column} {order}, image.id {order} LIMIT ?",
+                list(params) + bound_params + [count + 1],
+            ).fetchall()
+            more = len(rows) > count
+            rows = rows[:count]
+            return (rows if forward else list(reversed(rows))), more
+
+        anchor_matches = None
+        if cursor:
+            try:
+                boundary = _decode_cursor(cursor)
+                if not isinstance(boundary[0], (str, int, float, type(None))) or boundary[1] <= 0:
+                    raise ValueError("invalid boundary")
+            except Exception as exc:
+                raise ValueError("invalid browse cursor") from exc
+            forward = direction == "after"
+            rows, more = read_side(boundary, forward, limit)
+            has_before, has_after = (bool(rows), more) if forward else (more, bool(rows))
+        else:
+            anchor = None
+            if anchor_id is not None:
+                anchor = conn.execute(
+                    select + f" WHERE {where} AND image.id = ?",
+                    list(params) + [int(anchor_id)],
+                ).fetchone()
+                anchor_matches = anchor is not None
+            if anchor is None:
+                rows, has_after = read_side(None, True, limit)
+                has_before = False
+            else:
+                boundary = anchor["sort_value"], anchor["id"]
+                before, has_before = read_side(boundary, False, limit // 2)
+                after, has_after = read_side(boundary, True, limit - len(before) - 1)
+                # Near the end, fill the remainder from the preceding side.
+                if has_before and len(before) + len(after) + 1 < limit:
+                    before, has_before = read_side(boundary, False, limit - len(after) - 1)
+                rows = before + [anchor] + after
+
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["cursor"] = _encode_cursor(item.pop("sort_value"), item["id"])
+            item["favorite"] = bool(item["favorite"])
+            items.append(item)
+        return {
+            "items": items,
+            "before_cursor": items[0]["cursor"] if items and has_before else None,
+            "after_cursor": items[-1]["cursor"] if items and has_after else None,
+            "anchor_in_results": anchor_matches,
+        }
+    finally:
+        conn.close()
 
 
 def neighbors(
@@ -2617,8 +2711,6 @@ def neighbors(
         if anchor is None:
             return Neighbors(prev_id=None, next_id=None)
         anchor_val = anchor["sv"]
-        if anchor_val is None:
-            anchor_val = _cursor_null_sentinel(srt.key)
 
         # Confirm the anchor matches the filter; if not, return None/None.
         where_sql, where_params = _build_filter(conn, flt)
@@ -2631,29 +2723,25 @@ def neighbors(
             return Neighbors(prev_id=None, next_id=None)
 
         ascending = (srt.dir == "asc")
-        null_default = _cursor_null_sentinel(srt.key)
 
         def _one_side(forward: bool) -> Optional[int]:
             # forward = direction the *user* means "next":
             #   asc + forward → strictly greater (sort_val, id)
             #   desc + forward → strictly lesser
             go_gt = ascending if forward else not ascending
-            op = ">" if go_gt else "<"
             order_dir = "ASC" if go_gt else "DESC"
+            predicate, boundary_params = _cursor_predicate(
+                sort_col, anchor_val, image_id, go_gt,
+            )
             sql = (
                 "SELECT image.id FROM image LEFT JOIN folder "
                 "ON folder.id = image.folder_id "
                 f"WHERE {where_sql} "
-                f"AND (COALESCE({sort_col}, ?) {op} ? "
-                f"OR (COALESCE({sort_col}, ?) = ? AND image.id {op} ?)) "
-                f"ORDER BY COALESCE({sort_col}, ?) {order_dir}, image.id {order_dir} "
+                f"AND {predicate} "
+                f"ORDER BY {sort_col} {order_dir}, image.id {order_dir} "
                 "LIMIT 1"
             )
-            params = list(where_params) + [
-                null_default, anchor_val,
-                null_default, anchor_val, int(image_id),
-                null_default,
-            ]
+            params = list(where_params) + boundary_params
             row = conn.execute(sql, params).fetchone()
             return int(row["id"]) if row is not None else None
 

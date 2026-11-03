@@ -835,8 +835,20 @@ def _apply_command(state: EditorState, command: dict) -> EditorState:
                 _locate(result, parent.id)
         elif kind == "SetMetadata":
             patch = command["patch"]
-            if not isinstance(patch, dict) or any(k not in ("name", "source", "pool", "occurrence", "moss", "output_mode", "sentence_case", "moss_weights") for k in patch):
+            if not isinstance(patch, dict) or any(k not in ("name", "source", "pool", "occurrence", "moss", "output_mode", "sentence_case", "moss_weights", "library_visibility") for k in patch):
                 raise CommandError("invalid_metadata", "unsupported editing metadata")
+            if 'library_visibility' in patch:
+                from .block_publication import publishable
+                if result.scope != 'block' or not publishable(node.to_json()):
+                    raise CommandError('library_only', 'public/private 仅在 Library block 内设置')
+                root = doc.root.children[0]
+                if node is root: raise CommandError('library_root', '保存的 Library Block 本身始终公开')
+                parent_map = _parents(doc)
+                ancestor = parent_map[node.id]
+                while ancestor is not doc.root and ancestor is not root:
+                    if publishable(ancestor.to_json()) and ancestor.meta.get('library_visibility') != 'public' and patch['library_visibility'] == 'public':
+                        raise CommandError('private_ancestor', '请先将父 subblock 设为 public')
+                    ancestor = parent_map[ancestor.id]
             if any(k in patch for k in ('output_mode', 'sentence_case', 'moss_weights')) and (node.form != 'root' or result.scope != 'document'):
                 raise CommandError('invalid_metadata', 'Output settings belong to the workflow document root')
             if 'output_mode' in patch and patch['output_mode'] not in ('prompt_control', 'moss'):
@@ -1184,6 +1196,13 @@ def _apply_command(state: EditorState, command: dict) -> EditorState:
                     format_new_block(result.doc, inserted)
         if result.valid:
             result.check()
+    if result.valid and result.scope == 'block' and kind != 'LocateDetails' and len(result.doc.root.children) == 1:
+        from .block_publication import normalise_publication
+        root = result.doc.root.children[0]
+        choices = {command['id']: {'visibility': command['patch']['library_visibility']}} if kind == 'SetMetadata' and 'library_visibility' in command.get('patch', {}) else None
+        root.__dict__.update(DocNode.from_json(normalise_publication(root.to_json(), choices)).__dict__)
+        result.doc = refresh_document(result.doc)
+        result.check()
     # New typing may remove the selected instance; choose a surviving parent/root.
     if result.selection.get("node_id") and result.doc.find(result.selection["node_id"]) is None:
         _locate(result, result.doc.root.id)

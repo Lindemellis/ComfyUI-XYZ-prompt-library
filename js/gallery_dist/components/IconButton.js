@@ -8,6 +8,8 @@ import { defineComponent, computed, toRefs } from 'vue';
 const PATHS = {
   chevronLeft: 'M15.75 19.5L8.25 12l7.5-7.5',
   chevronRight: 'M8.25 4.5L15.75 12l-7.5 7.5',
+  locate: 'M12 3v3m0 12v3M3 12h3m12 0h3M18 12a6 6 0 11-12 0 6 6 0 0112 0Z'
+    + 'M13.5 12a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0Z',
   download:
     'M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5'
     + 'M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3',

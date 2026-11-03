@@ -20,6 +20,7 @@ test('Block header settings bypass the Library writer while atomic prompt change
     for (const type of ['SetAvgWeight', 'SetScheduleBoundary', 'SetRegionEnabled']) {
       assert.equal(await libraryDocumentRequest('command', body({ type, id: 'block' })), 'document');
     }
+    assert.equal(await libraryDocumentRequest('command', body({ type: 'SetMetadata', id: 'block', patch: { library_visibility: 'public', name: 'Named' } })), 'document');
     for (const command of [
       { type: 'SetPromptSettings', id: 'block', patch: { weight: 1.2 } },
       { type: 'SetSettings', id: 'block', patch: { type: 'text' } },

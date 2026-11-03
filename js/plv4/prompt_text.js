@@ -115,13 +115,39 @@ export function runEnd(rows, parent, source) {
   // A trailing separator is an unfinished next prompt, owned by this run.
   // Dropping it from the display/range on blur makes the next edit fuse tags.
   // Before another block, its separating comma still belongs to the layout.
-  let gap = (next ? /^\s*/ : /^[\s,]*/).exec(source.slice(end, limit))[0];
+  const layout = parent?.form !== 'root' && content && /^\s*\n[ \t]+/.test(source.slice(content[0], children.find(row => row.effective && row.span)?.span[0] ?? content[0]));
+  const gap = runTail(source.slice(end, limit), next, layout);
+  return end + gap.length;
+}
+
+function runTail(source, next, layout) {
+  let gap = (next ? /^\s*/ : /^[\s,]*/).exec(source)[0];
   // Closing-brace layout is already represented by the card. Remove only its
   // single layout line, leaving additional Enter/blank lines editable on reopen.
-  if (!next && parent?.form !== 'root' && content && /^\s*\n[ \t]+/.test(source.slice(content[0], children.find(row => row.effective && row.span)?.span[0] ?? content[0]))) {
+  if (!next && layout) {
     gap = gap.replace(/\r?\n[ \t]*$/, '');
   }
-  return /[,\r\n]/.test(gap) ? end + gap.length : end;
+  return /[,\r\n]/.test(gap) ? gap : '';
+}
+
+// An off ancestor removes source spans, but does not change its children's own
+// switches. Reconstruct only their separators; parked siblings remain decoration
+// just as when the ancestor is on. Never write this display back to the document.
+export function parkedRunLayout(rows, parent, lead = '') {
+  const lastLive = rows.findLastIndex(row => row.enabled), gaps = new Map();
+  const live = rows.filter(row => row.enabled);
+  for (const [i, row] of live.entries()) {
+    if (i === live.length - 1) break;
+    let gap = row.sep || '';
+    const body = row.source.trimEnd(), following = live[i + 1].source.trimStart();
+    if (body.endsWith('.')) { if (!gap) gap = ' '; }
+    else if (!body.endsWith('}') && !/^[{\[]/.test(following) && !gap.includes(',')) gap = gap.trim() ? `${gap.trimEnd()}, ` : ', ';
+    gaps.set(row.id, separatorDisplay(gap, 0, gap.length).text);
+  }
+  const last = rows[lastLive], children = parent.children;
+  const next = last && children.slice(children.findIndex(row => row.id === last.id) + 1).find(row => row.enabled);
+  const tail = last ? runTail(last.sep || '', next, parent.form !== 'root' && /^\s*\n[ \t]+/.test(lead)) : '';
+  return { lastLive, gaps, tail };
 }
 
 // Balanced constructs, escaped punctuation and LoRA names must survive intact.

@@ -44,7 +44,7 @@ ACTIVE_UNLOCK = DATA_DIR / "unlock_active.md"
 
 #: The orchestrator's loopback bridge — what the sidebar panel connects to.
 BRIDGE_HOST = "127.0.0.1"
-BRIDGE_PORT = int(os.getenv("COMFYUI_MCP_BRIDGE_PORT", "9180"))
+BRIDGE_PORT = int(os.getenv("COMFYUI_MCP_BRIDGE_PORT", "9199"))
 
 class OrchestratorNotFound(Exception):
     """No entry point to run. The user has to point us at one."""
@@ -250,6 +250,13 @@ def _env_for_child() -> dict:
         comfy_path = str(Path(__file__).resolve().parents[3])
     default("COMFYUI_PATH", comfy_path)
     default("COMFYUI_URL", settings.get("comfyui_url") or _self_url())
+    # Match the port polled by this launcher and the current upstream panel.
+    default("COMFYUI_MCP_BRIDGE_PORT", str(BRIDGE_PORT))
+    # Existing Pi MCP configuration uses http://127.0.0.1:9181/current.
+    # Upstream moved the WebSocket default to 9199; pin the Pi HTTP endpoint
+    # independently so upgrading does not require rewriting the user's Pi files.
+    if settings.get("backend") == "pi":
+        default("COMFYUI_MCP_PANEL_MCP_PORT", "9181")
     default("PANEL_AGENT_BACKEND", settings.get("backend") or "custom")
     default("COMFYUI_MCP_CUSTOM_BASE_URL", settings.get("base_url"))
     default("COMFYUI_MCP_CUSTOM_MODEL", settings.get("model"))
@@ -439,7 +446,7 @@ PROVIDER_PRESETS: list[dict] = [
         "label": "DeepSeek",
         "base_url": "https://api.deepseek.com/v1",
         "pi": "deepseek",
-        "default_model": "deepseek-chat",
+        "default_model": "deepseek-flash",
     },
 ]
 

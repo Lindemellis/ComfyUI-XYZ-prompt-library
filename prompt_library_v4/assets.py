@@ -13,6 +13,7 @@ from .model import CommandError, EditorState, full_document, projection, refresh
 from .commands import apply_command, text_edit
 from .hierarchy import UNSET, asset_path, ancestors, placement_check, set_header, legacy_pools, pool_asset
 from .lora_triggers import trigger_groups
+from .block_publication import normalise_publication, public_descendants
 if '.' in __package__:
     from ..prompt_shared.storage import WriteQueue, connect_read
 else:
@@ -181,7 +182,7 @@ def row(conn, entity_id, kind=None):
         visible_parent = next(n for n in reversed(chain) if reusable(n.to_json()))
         parent_id = owner_id if visible_parent is root else owner_id + '/' + visible_parent.id
         value = {**owner, 'id': entity_id, 'name': names[-1], 'parent_id': parent_id,
-                 'owner_id': owner_id, 'node_id': node_id, 'path': '.'.join([owner['path'], *names]), 'data': {'snapshot': node.to_json()}}
+                 'owner_id': owner_id, 'node_id': node_id, 'library_visibility': node.meta.get('library_visibility', 'private'), 'path': '.'.join([owner['path'], *names]), 'data': {'snapshot': node.to_json()}}
     else:
         found = conn.execute('SELECT * FROM assets WHERE id=?', (entity_id,)).fetchone()
         if found is None: raise CommandError('missing_asset', 'Library 对象不存在')
@@ -195,8 +196,8 @@ def catalog(conn):
         asset = row(conn, record['id'])
         yield asset
         if asset['kind']=='block':
-            for node in list(DocNode.from_json(asset['data']['snapshot']).walk())[1:]:
-                if reusable(node.to_json()): yield row(conn, asset['id']+'/'+node.id)
+            for node in public_descendants(asset['data']['snapshot']):
+                yield row(conn, asset['id']+'/'+node['id'])
 
 
 @dataclass
@@ -252,7 +253,7 @@ def store(conn, asset_id, kind, name, data, folder_id=None, expected=None, paren
 def save_block(conn, snapshot, name, folder_id=None, asset_id=None, expected=None, parent_id=UNSET):
     name = str(name).strip()
     snapshot = deepcopy(snapshot); snapshot.setdefault('meta', {})['name'] = str(name).strip()
-    snapshot = validate_snapshot(name_snapshot(snapshot))
+    snapshot = validate_snapshot(normalise_publication(snapshot))
     for part in DocNode.from_json(snapshot).walk():
         if part.meta.get('association') or part.meta.get('class_saved'):
             raise CommandError('legacy_metadata', '旧关联请先通过副本转换工具转换')
@@ -287,6 +288,7 @@ def expand(conn, asset_id, versions=None):
     def paths(node, path):
         if reusable(node): set_header(node, path)
         for child in node.get('children', []):
+            if reusable(child) and child.get('meta', {}).get('library_visibility') != 'public': continue
             child_path = path + '.' + block_name(child) if reusable(child) else path
             paths(child, child_path)
     paths(result, asset['path'])
@@ -439,7 +441,8 @@ class MutationOp:
         if legacy_pools(conn) and action in ('save_class', 'ensure_lora'):
             raise CommandError('library_upgrade_required', '请先在 Library 菜单执行“转换旧 Folder 池”，备份后再使用 Class')
         if action=='save_block':
-            asset_id=save_block(conn,body['snapshot'],body['name'],body.get('folder_id'),body.get('id'),body.get('version'),body.get('parent_id',UNSET))
+            snapshot = normalise_publication(deepcopy(body['snapshot']), body.get('publication'))
+            asset_id=save_block(conn,snapshot,body['name'],body.get('folder_id'),body.get('id'),body.get('version'),body.get('parent_id',UNSET))
         elif action=='ensure_lora':
             lora = body['lora']
             if not isinstance(lora, dict) or not isinstance(lora.get('id'), str) or len(lora['id']) != 64:
@@ -510,7 +513,8 @@ class MutationOp:
             asset_id=store(conn,body.get('id'),kind,body['name'],data,body.get('folder_id'),body.get('version'),body.get('parent_id',UNSET))
         elif action=='create_block':
             parent= row(conn,body['parent_id']) if body.get('parent_id') else None
-            node=EditorState.create(text='{ }').doc.root.children[0]; node.meta['name']=body['name']
+            node=EditorState.create(text='{ }').doc.root.children[0]
+            if body.get('name', '').strip(): node.meta['name']=body['name'].strip()
             if parent and parent['kind']=='block':
                 if parent['version']!=body.get('version'): raise CommandError('asset_conflict','父 block 已变化')
                 whole=DocNode.from_json(parent['data']['snapshot']); node.sep=', '
@@ -574,6 +578,8 @@ class MutationOp:
                             command = {**command, 'id': state.selection['block_id']}
                     node=state.doc.find(command['id'])
                     if not node: raise CommandError('unknown_node','目标 block 已移除')
+                    snapshot = normalise_publication(node.to_json(), command.get('publication'))
+                    node.__dict__.update(DocNode.from_json(snapshot).__dict__)
                     asset_id=save_block(conn,node.to_json(),command['name'],command.get('folder_id'),command.get('asset_id'),command.get('version'),command.get('parent_id',UNSET))
                     saved=row(conn,asset_id); node.meta['name']=command['name']; node.meta['source']={'kind':'block','id':asset_id,'version':saved['version'],'path':saved['path']}
                     node.__dict__.update(DocNode.from_json(set_header(node.to_json(),saved['path'])).__dict__); state.doc=refresh_document(state.doc)

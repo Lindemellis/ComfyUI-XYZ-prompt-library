@@ -31,6 +31,8 @@ Sort by time, filename, size, or folder (ascending / descending).
 - **Line** — grouped rows (by size / date / first letter).
 - **Detail** — full metadata for a single image (open by clicking an image).
 
+The detail page's left **Browse** list uses the grid's filters and sort order. Click a thumbnail to switch images or videos. The arrow collapses the list and remembers that preference; the crosshair locates the current item, also expanding the list if needed. Earlier/later thumbnails load on demand with a bounded virtual window; videos use posters only. Narrow windows start collapsed and show the expanded list over the left edge of the canvas. If the current item is outside the filters, the list explains this and keeps showing matching results.
+
 PNG images saved through **PLV4 metadata → XYZ PLV4 Image Metadata → Aaalice Conditional Save Image** offer **Source / Prompt / Plain** in detail, defaulting to Source with highlighting and copy. LoRAs use the merged positive/additional records. Workflow embedding and the original Library are unnecessary. Install Lora Manager and update Aaalice to the PLV4-aware version. **Re-read metadata** refreshes only this file's parser result without rewriting it. See [PLV4 image saving](../prompt_library_v4/README.md#image-source-snapshots-and-xyz-gallery).
 
 ## Videos

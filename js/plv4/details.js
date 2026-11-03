@@ -142,8 +142,9 @@ export class DetailsPane {
       }
       if (row.meta?.source?.kind === 'block' && !['schedule_entry', 'region_entry', 'avg_entry'].includes(row.form)) {
         const status = element('div', 'plv4-row');
-        status.append(button('覆盖回库', '显式覆盖来源 block', () => this.host.saveBlock(row))); page.append(status);
-        this.sourceStatus(row, status, token).catch(error => { if (token === this.token) status.append(element('span', 'plv4-badge', error.message)); });
+        const editingLibrary = !!this.host.context?.asset;
+        status.append(button(editingLibrary ? '另存为 Block' : '覆盖回库', editingLibrary ? '保存独立的 Block 副本' : '显式覆盖来源 block', () => this.host.saveBlock(row))); page.append(status);
+        if (row.meta.source.id !== this.host.context?.asset?.id) this.sourceStatus(row, status, token).catch(error => { if (token === this.token) status.append(element('span', 'plv4-badge', error.message)); });
       }
     }
     if (row.form === 'region' && !isMoss(this.host)) this.regionTiming(page, row);

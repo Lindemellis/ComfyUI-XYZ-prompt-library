@@ -470,18 +470,15 @@ export const MainView = defineComponent({
 
       const baseQ = apiQueryObject();
       try {
-        const [page, count] = await Promise.all([
-          api.get('/images', { query: { ...baseQ, limit: PAGE_SIZE }, signal }),
-          api.get('/images/count', { query: baseQ, signal }),
-        ]);
+        const page = await api.get('/images', { query: { ...baseQ, limit: PAGE_SIZE }, signal });
         if (signal.aborted || token !== fetchToken) return;
         const items = Array.isArray(page.items) ? page.items : [];
         images.value = items;
         gridListGen.value += 1;
         nextCursor.value = page.next_cursor || null;
         hasMore.value = !!page.next_cursor;
-        totalCount.value = typeof count.total === 'number' ? count.total : 0;
-        approximate.value = !!count.approximate;
+        totalCount.value = typeof page.total_estimate === 'number' ? page.total_estimate : 0;
+        approximate.value = !!page.total_approximate;
       } catch (e) {
         if (e && e.name === 'AbortError') return;
         if (token !== fetchToken) return;
@@ -499,7 +496,8 @@ export const MainView = defineComponent({
       const baseQ = apiQueryObject();
       try {
         const page = await api.get('/images', {
-          query: { ...baseQ, limit: PAGE_SIZE, cursor: nextCursor.value },
+          query: { ...baseQ, limit: PAGE_SIZE, cursor: nextCursor.value, count: false },
+          signal: pendingAborter ? pendingAborter.signal : undefined,
         });
         if (token !== fetchToken) return;
         const items = Array.isArray(page.items) ? page.items : [];

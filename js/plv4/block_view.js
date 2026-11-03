@@ -4,9 +4,10 @@ import { blockFrame, blockLibraryPath } from './design_adapter.js';
 import { attachInlineAutocomplete } from './inline_input.js';
 import { blockPlacement, nearestBlockBoundary, dropLocation, DropPreview, isEntry, isContainer, canInsertContainer, canDropBlock } from './drop_preview.js';
 import { inlineText, inlineOffset, inlinePoint, renderInlineEnd } from './text_input.js';
-import { promptDisplay, displayRun, scheduleSource, separatorDisplay, normalizePromptInput, runEnd } from './prompt_text.js';
+import { promptDisplay, displayRun, scheduleSource, separatorDisplay, normalizePromptInput, runEnd, parkedRunLayout } from './prompt_text.js';
 import { draftCompletions } from './text_draft.js';
 import { insertForms, plainAllowed, FORM_LABELS, isMoss } from './output_mode.js';
+import { publicationStates } from './block_publication.js';
 
 // A focused TextRun is only a view into the parent session. Its IDs and history
 // still belong to that document; this adapter never creates an AST container.
@@ -171,7 +172,9 @@ export class BlockView {
     if (this.context !== context) { this.cache.clear(); this.stamps = new Map(); }
     this.context = context;
     const session = context.session;
+    this.publications = context.asset ? publicationStates(session.projection.tree?.children[0]) : new Map();
     const map = indexTree(session.projection.tree); this.map = map;
+    this.documentRows = null;
     this.signatures = new Map();
     const previous = this.stamps || new Map(), stamps = new Map();
     const stamp = row => {
@@ -316,12 +319,14 @@ export class BlockView {
   }
   block(row, depth) {
     const key = this.signatures.get(row.id);
+    const publication = this.publications?.get(row.id);
+    const publicationKey = JSON.stringify(publication || null);
     const libraryPath = blockLibraryPath(row, this.host.library);
     const poolAsset = this.host.library.data?.assets?.find(asset => asset.kind === 'class' && asset.id === row.meta?.pool);
     const folder = poolAsset ? { name: poolAsset.name, path: this.host.library.path(poolAsset) } : null;
     const poolLabel = JSON.stringify(folder);
     const cached = this.cache.get(row.id);
-    if (cached?.key === key && cached.depth === depth && cached.libraryPath === libraryPath && cached.poolLabel === poolLabel) {
+    if (cached?.key === key && cached.depth === depth && cached.libraryPath === libraryPath && cached.poolLabel === poolLabel && cached.publicationKey === publicationKey) {
       cached.box.classList.toggle('selected', this.context.session.state.selection.block_id === row.id);
       this.toggleFeedback(cached.box, row);
       return cached.box;
@@ -331,16 +336,27 @@ export class BlockView {
     // Descendant text changes do not change the enclosing frame. Keep its DOM
     // (and unrelated child cards) mounted while reconciling only its body.
     const frameKey = JSON.stringify([depth, row.kind, row.form, row.enabled, row.effective, row.mode_disabled,
-      row.settings, row.meta, row.ast?.header, folded, folded ? row.source : null, !!libraryRoot, libraryPath, poolLabel]);
+      row.settings, row.meta, row.ast?.header, folded, folded ? row.source : null, !!libraryRoot, libraryPath, poolLabel, publicationKey]);
     const structureKey = JSON.stringify([depth, row.kind, row.form, row.enabled, row.effective, row.mode_disabled, folded, !!libraryRoot]);
     const headerChanged = cached?.frameKey !== frameKey;
     let box = cached?.box;
     if (headerChanged) {
       const fresh = blockFrame(row, depth, folded, this.context.session.state.selection.block_id, libraryRoot, libraryPath, folder);
+      if (publication) {
+        const control = button(publication.visibility === 'public' ? 'Public' : 'Private',
+          publication.allowed ? '切换 Public / Private' : '父 subblock 为 Private；请先将父块设为 Public',
+          () => this.host.togglePublication(row.id), 'library-visibility-button');
+        control.disabled = !publication.allowed;
+        control.onpointerdown = event => this.retainInlineFocus(event);
+        control.setAttribute('aria-label', `${publication.visibility === 'public' ? 'Public' : 'Private'} subblock`);
+        fresh.querySelector('.header-controls').prepend(control);
+      }
       if (box && !folded && cached.structureKey === structureKey) box.querySelector('.block-head').replaceWith(fresh.querySelector('.block-head'));
       else box = fresh;
     }
     box.classList.toggle('selected', this.context.session.state.selection.block_id === row.id);
+    if (publication) box.dataset.libraryVisibility = publication.visibility;
+    else delete box.dataset.libraryVisibility;
     if (row.mode_disabled && headerChanged) {
       box.classList.add('moss-unavailable');
       box.title = row.mode_disabled + '. Preserved for Prompt Control mode.';
@@ -391,7 +407,7 @@ export class BlockView {
       if (row.form === 'moss' || e.target.closest('.plv4-block') !== box || e.target.closest('.plv4-prompt')) return;
       e.preventDefault(); e.stopPropagation(); this.contextMenu(e, row);
     };
-    this.cache.set(row.id, { key, frameKey, structureKey, bodyKey, depth, libraryPath, poolLabel, box }); return box;
+    this.cache.set(row.id, { key, frameKey, structureKey, bodyKey, depth, libraryPath, poolLabel, publicationKey, box }); return box;
   }
   toggleFeedback(box, row) {
     const pending = this.pendingToggles.get(this.context)?.get(row.id), active = !!pending;
@@ -433,7 +449,7 @@ export class BlockView {
       ]]);
     }
     if (items.length) items.push(['', null]);
-    if (!isEntry(row)) items.push(['Save', () => this.host.libraryAction('save', row)]);
+    if (!isEntry(row)) items.push([this.context.asset ? '另存为 Block' : 'Save', () => this.host.libraryAction('save', row)]);
     items.push(['Delete', () => this.host.command({ type: 'Delete', id: row.id })]);
     if (!isContainer(row) && !row.meta?.lora) items.push(['绑定池', () => this.host.libraryAction('pool', row)]);
     return items;
@@ -515,12 +531,21 @@ export class BlockView {
   textRun(rows, depth, next = '') {
     const run = element('div', 'plv4-run'); run.dataset.runIds = rows.map(n => n.id).join(','); run.dataset.depth = depth;
     run.dataset.runInput = ''; run.dataset.runParent = rows[0].parent_id;
-    const siblings = this.map.get(rows[0].parent_id).children;
+    const parent = this.map.get(rows[0].parent_id), siblings = parent.children;
     run.dataset.afterBlock = siblings.slice(0, siblings.findIndex(row => row.id === rows[0].id)).findLast(isBlock)?.id || '';
     run.dataset.beforeBlock = next;
     run.contentEditable = rows.some(row => row.effective) ? 'plaintext-only' : 'false';
     run.setAttribute('role', 'textbox'); run.setAttribute('aria-multiline', 'true'); run.setAttribute('aria-label', 'Block prompt'); run.spellcheck = false;
     const live = rows.filter(row => row.effective && row.span), lastLive = rows.findLastIndex(row => row.effective);
+    let parked = null;
+    if (!parent.effective) {
+      if (!this.documentRows) {
+        this.documentRows = new Map();
+        const visit = node => { this.documentRows.set(node.id, node); node.children?.forEach(visit); };
+        visit(this.context.session.state.doc.root);
+      }
+      parked = parkedRunLayout(rows, parent, this.documentRows.get(parent.id)?.lead);
+    }
     let liveIndex = 0;
     for (const [i, row] of rows.entries()) {
       const template = document.createElement('template');
@@ -533,13 +558,13 @@ export class BlockView {
         // Parked text is visible decoration, including its visual punctuation;
         // the editable value remains the document's enabled projection.
         const separator = value => value.trimEnd().endsWith('.') ? ' ' : ', ';
-        if (lastLive >= 0 && i > lastLive && i > 0) span.prepend(document.createTextNode(separator(rows[i - 1].source)));
+        const last = parked?.lastLive ?? lastLive;
+        if (parked && row.enabled) {
+          if (parked.gaps.has(row.id)) span.append(document.createTextNode(parked.gaps.get(row.id)));
+        }
+        else if (last >= 0 && i > last && i > 0) span.prepend(document.createTextNode(separator(rows[i - 1].source)));
         else if (i < rows.length - 1) {
-          // A wholly disabled run (its block switched off) shows the document's
-          // own separators, so typed line breaks stay visible; layout
-          // indentation still collapses exactly as in the live view.
-          const own = lastLive < 0 && row.sep ? separatorDisplay(row.sep, 0, row.sep.length).text : '';
-          span.append(document.createTextNode(/\n/.test(own) ? own : separator(row.source)));
+          span.append(document.createTextNode(separator(row.source)));
         }
       }
       if (this.context.session.state.selection.node_id === row.id) span.classList.add('selected');
@@ -550,8 +575,9 @@ export class BlockView {
         if (following) run.append(document.createTextNode(separatorDisplay(this.context.session.text, row.span[1], following.span[0]).text));
       }
     }
-    const last = live.at(-1), tail = runEnd(rows, this.map.get(rows[0].parent_id), this.context.session.text);
+    const last = live.at(-1), tail = runEnd(rows, parent, this.context.session.text);
     if (last && tail > last.span[1]) run.append(document.createTextNode(this.context.session.text.slice(last.span[1], tail)));
+    if (parked?.tail) run.append(document.createTextNode(parked.tail));
     run.append(this.boundary(rows[0].parent_id, next, true));
     if (live.length > 16 && globalThis.CSS?.highlights && globalThis.Highlight) {
       const display = displayRun(rows, this.context.session.text, live[0].span[0], tail);
@@ -914,7 +940,19 @@ export class BlockView {
     const key = ev => { if (ev.key === 'Escape') { destination = null; cancel(); } };
     const up = async ev => {
       if (started && ev?.clientX != null) move(ev);
-      const target = destination; cancel(); if (!target || !started || this.context !== context) return;
+      const target = destination; cancel();
+      if (started) {
+        // A drop near a card edge can synthesize a click on the source/target's
+        // common ancestor. Its selectBlock autofocus would bind the old text DOM
+        // while MoveBlock is in flight, preventing the new structure from rendering.
+        const suppressClick = event => {
+          if (!event.detail || event.button !== 0) return;
+          event.preventDefault(); event.stopImmediatePropagation();
+        };
+        document.addEventListener('click', suppressClick, true);
+        setTimeout(() => document.removeEventListener('click', suppressClick, true), 0);
+      }
+      if (!target || !started || this.context !== context) return;
       try {
         const revision = await prepared;
         const entry = isContainer(target.parent) ? await this.host.entryTarget(target.parent, target.command, true) : null;

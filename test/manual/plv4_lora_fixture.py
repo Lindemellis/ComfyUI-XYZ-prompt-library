@@ -4,9 +4,11 @@ python test/manual/plv4_lora_fixture.py
 Never uses ComfyUI's processes, model files or personal Library database.
 """
 import asyncio
+import argparse
 import json
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -50,7 +52,26 @@ def png(path, colour):
     path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
-async def run():
+def animated_preview(path, index):
+    """Optional real clips for playback checks, generated only in the temp root."""
+    if index == 2:
+        from PIL import Image
+        frames = [Image.new('RGB', (180, 240), colour) for colour in ('#9373bb', '#52b8a1')]
+        target = path.with_suffix('.gif')
+        frames[0].save(target, save_all=True, append_images=frames[1:], duration=150, loop=0)
+    else:
+        import imageio_ffmpeg
+        target = path.with_suffix('.mp4' if index == 0 else '.webm')
+        codec = ['-c:v', 'libx264', '-movflags', '+faststart'] if index == 0 else ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8']
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-hide_banner', '-loglevel', 'error', '-y',
+                        '-f', 'lavfi', '-i', 'testsrc2=size=180x240:rate=12', '-t', '1.5', '-an',
+                        *codec, '-pix_fmt', 'yuv420p', str(target)], check=True, capture_output=True)
+    data = json.loads(path.with_suffix('.metadata.json').read_text())
+    data['preview_url'] = str(target)
+    path.with_suffix('.metadata.json').write_text(json.dumps(data))
+
+
+async def run(animated=False):
     with tempfile.TemporaryDirectory(prefix='xyz-lora-fixture-') as temp:
         base = Path(temp); models = base / 'models'; models.mkdir()
         for index, name in enumerate(['characters/Amber', 'characters/Blue', 'styles/Ink']):
@@ -59,6 +80,7 @@ async def run():
             path.with_suffix('.metadata.json').write_text(json.dumps({'civitai': {'id': 10 + index, 'modelId': 100 + index, 'trainedWords': triggers, 'images': []}}))
             png(path.with_suffix('.preview.png'), [(99, 123, 111), (69, 104, 137), (115, 100, 95)][index])
             png(path.with_suffix('.2.png'), (129, 97, 133))
+            if animated: animated_preview(path, index)
         library = AssetLibrary(base / 'library.db')
         server = SimpleNamespace(routes=web.RouteTableDef())
         register_document(server); register_assets(server, library)
@@ -86,5 +108,8 @@ async def run():
 
 
 if __name__ == '__main__':
-    try: asyncio.run(run())
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--animated-previews', action='store_true', help='Generate temporary MP4/WebM/GIF previews (requires imageio_ffmpeg/Pillow)')
+    args = parser.parse_args()
+    try: asyncio.run(run(animated=args.animated_previews))
     except KeyboardInterrupt: pass

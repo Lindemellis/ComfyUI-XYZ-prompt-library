@@ -52,6 +52,7 @@ def test_settings_cannot_inject_process_control_environment(
     settings = data_dir / "settings.json"
     settings.write_text(
         json.dumps({
+            "backend": "pi",
             "env": {
                 "NODE_OPTIONS": "--require=evil.js",
                 "PATH": "C:/attacker",
@@ -73,6 +74,8 @@ def test_settings_cannot_inject_process_control_environment(
     monkeypatch.setattr(launcher, "PI_AUTH", tmp_path / "missing-auth.json")
     monkeypatch.delenv("NODE_OPTIONS", raising=False)
     monkeypatch.delenv("LD_PRELOAD", raising=False)
+    monkeypatch.delenv("COMFYUI_MCP_BRIDGE_PORT", raising=False)
+    monkeypatch.delenv("COMFYUI_MCP_PANEL_MCP_PORT", raising=False)
     original_path = launcher.os.environ.get("PATH")
 
     env = launcher._env_for_child()
@@ -82,3 +85,6 @@ def test_settings_cannot_inject_process_control_environment(
     assert env["COMFYUI_PATH"] != "C:/other-install"
     assert env.get("COMFYUI_MCP_HOUSE_RULES_FILE") != "C:/attacker/rules.md"
     assert env["SAFE_PROVIDER_OPTION"] == "allowed"
+    assert env["COMFYUI_MCP_BRIDGE_PORT"] == str(launcher.BRIDGE_PORT)
+    # Updating the WebSocket default must not move Pi's configured /current URL.
+    assert env["COMFYUI_MCP_PANEL_MCP_PORT"] == "9181"

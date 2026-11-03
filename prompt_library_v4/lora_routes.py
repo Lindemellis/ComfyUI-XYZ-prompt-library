@@ -2,6 +2,7 @@
 import asyncio
 from aiohttp import web
 from .model import CommandError
+from .loras import VIDEO_TYPES
 
 
 def register(server, browser):
@@ -24,7 +25,10 @@ def register(server, browser):
     async def image(request):
         try:
             path = await asyncio.to_thread(browser.image, request.match_info['id'], int(request.match_info['index']))
-            return web.FileResponse(path, headers={'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
+            headers = {'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'}
+            # Windows' registry decides mimetypes' guess, and nosniff forbids a fallback.
+            if path.suffix.lower() in VIDEO_TYPES: headers['Content-Type'] = VIDEO_TYPES[path.suffix.lower()]
+            return web.FileResponse(path, headers=headers)
         except (CommandError, ValueError, OSError): raise web.HTTPNotFound()
 
     server.routes.post('/xyz/plv4/loras/{operation:list|complete|detail|send|fetch}')(handle)

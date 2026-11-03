@@ -4,12 +4,35 @@ import { element, button, input, report } from './ui.js';
 import { mountDesign } from './design_adapter.js';
 import { libraryRequest } from './asset_client.js';
 import { FolderPage } from './folder_page.js';
+import { showLibraryMove } from './library_dialogs.js';
 
 export async function loraRequest(operation, body) {
   const response = await fetch(`/xyz/plv4/loras/${operation}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const payload = await response.json();
   if (!response.ok || !payload.ok) throw new Error(payload.error || 'LoRA 请求失败');
   return payload;
+}
+
+// An animated cover is a video file (Civitai serves them as MP4). `play`: 'auto'
+// loops it, 'hover' only while the pointer is over `host` (a full grid page of
+// autoplaying clips would decode dozens at once), 'none' keeps the first frame.
+export function previewMedia(preview, alt, { play = 'none', host = null, lazy = false } = {}) {
+  if (preview.kind !== 'video') {
+    const image = element('img'); image.src = preview.url; image.alt = alt; if (lazy) image.loading = 'lazy'; return image;
+  }
+  const video = element('video'); video.className = 'lora-video'; video.title = alt;
+  // Muted must be set before play() or the browser refuses autoplay.
+  video.muted = true; video.defaultMuted = true; video.loop = true; video.playsInline = true; video.disablePictureInPicture = true;
+  video.preload = 'metadata'; video.autoplay = play === 'auto'; video.src = preview.url;
+  if (play === 'hover' && host) {
+    host.addEventListener('pointerenter', () => video.play().catch(() => {}));
+    host.addEventListener('pointerleave', () => { video.pause(); video.currentTime = 0; });
+  }
+  return video;
+}
+
+function pausePreviews(root) {
+  for (const video of root?.querySelectorAll('video') || []) video.pause();
 }
 
 export const loraNodes = app => (app.graph?._nodes || []).filter(node => ['XYZ Prompt Library V4', 'XYZ Prompt Library V4 Monaco'].includes(node.comfyClass));
@@ -58,7 +81,7 @@ export class LoraBrowserWindow {
     if (id) await this.openDetail(id);
     else if (this.detail && !this.details.hidden) await this.openDetail(this.detail.id);
   }
-  hide() { this.visible = false; this.loadToken = (this.loadToken || 0) + 1; this.detailToken = (this.detailToken || 0) + 1; this.win.hide(); }
+  hide() { this.visible = false; this.loadToken = (this.loadToken || 0) + 1; this.detailToken = (this.detailToken || 0) + 1; pausePreviews(this.win.el); this.win.hide(); }
   refreshTargets() {
     this.nodes = loraNodes(this.app);
     if (!this.nodes.includes(this.target)) this.target = this.nodes[0] || null;
@@ -105,11 +128,17 @@ export class LoraBrowserWindow {
     return control;
   }
   renderCards() {
+    pausePreviews(this.grid);
     this.grid.replaceChildren();
     for (const info of this.data.items) {
       const card = element('article', 'lora-card'); card.dataset.loraId = info.id;
       const cover = button('', `查看 ${info.name} 的预览和触发词`, () => this.openDetail(info.id), 'lora-cover');
-      if (info.images.length) { const image = element('img'); image.src = info.images[0].url; image.alt = info.name; image.loading = 'lazy'; image.onerror = () => { image.remove(); cover.append(element('span', '', '暂无预览')); }; cover.append(image); }
+      if (info.images.length) {
+        const media = previewMedia(info.images[0], info.name, { play: 'hover', host: cover, lazy: true });
+        media.onerror = () => { media.remove(); cover.append(element('span', '', '暂无预览')); };
+        cover.append(media);
+        if (info.images[0].kind === 'video') cover.append(element('span', 'lora-video-badge', '▶'));
+      }
       else cover.append(element('span', '', '暂无预览'));
       const foot = element('div', 'lora-card-footer'); const name = button(info.name, info.relative, () => this.openDetail(info.id), 'lora-card-name');
       foot.append(name, this.sendButton(info)); card.append(cover, foot, element('small', 'lora-card-path', info.relative)); this.grid.append(card);
@@ -137,15 +166,21 @@ export class LoraBrowserWindow {
     const info = await this.request('detail', { id });
     if (token !== this.detailToken || !this.visible) return;
     this.folderPage = null; this.poolLoad = null;
+    pausePreviews(this.details);
     this.detail = info; this.details.hidden = false; this.details.replaceChildren();
-    const tools = element('div', 'lora-detail-tools'); tools.append(element('strong', '', info.name), this.sendButton(info), button('×', '关闭详情', async () => { await this.folderPage?.whenIdle(); this.detailToken++; this.details.hidden = true; })); this.details.append(tools);
+    const tools = element('div', 'lora-detail-tools'); tools.append(element('strong', '', info.name), this.sendButton(info), button('×', '关闭详情', async () => { await this.folderPage?.whenIdle(); this.detailToken++; pausePreviews(this.details); this.details.hidden = true; })); this.details.append(tools);
     this.details.append(element('small', 'lora-detail-path', info.relative));
     const gallery = element('div', 'lora-gallery');
-    const image = element('img'); image.alt = info.name;
     if (info.images.length) {
-      image.src = info.images[0].url; gallery.append(image);
+      let main = previewMedia(info.images[0], info.name, { play: 'auto' }); gallery.append(main);
+      const show = preview => { const next = previewMedia(preview, info.name, { play: 'auto' }); if (main.tagName === 'VIDEO') main.pause(); main.replaceWith(next); main = next; };
       const thumbnails = element('div', 'lora-thumbnails');
-      info.images.forEach((preview, index) => { const thumbnail = button('', `预览 ${index + 1}`, () => { image.src = preview.url; }); const small = element('img'); small.src = preview.url; small.alt = `预览 ${index + 1}`; small.loading = 'lazy'; thumbnail.append(small); thumbnails.append(thumbnail); });
+      info.images.forEach((preview, index) => {
+        const thumbnail = button('', `预览 ${index + 1}`, () => show(preview));
+        thumbnail.append(previewMedia(preview, `预览 ${index + 1}`, { lazy: true }));
+        if (preview.kind === 'video') thumbnail.append(element('span', 'lora-video-badge', '▶'));
+        thumbnails.append(thumbnail);
+      });
       gallery.append(thumbnails);
     } else gallery.append(element('p', 'lora-empty', '暂无预览图'));
     this.details.append(gallery);
@@ -232,7 +267,9 @@ export class LoraBrowserWindow {
       async organize(asset, action) {
         const current = await libraryRequest('get', { id: asset.id });
         const options = editorLibrary.data.assets.filter(item => item.kind === 'class');
-        const form = await showForm(action === 'move' ? '移动到 Class' : '重命名', [{ key: action === 'move' ? 'parent' : 'name', label: action === 'move' ? '位置' : '名称', value: action === 'move' ? current.parent_id : current.name, ...(action === 'move' ? { options: options.map(item => ({ value: item.id, label: editorLibrary.path(item) })) } : {}) }]); if (!form) return;
+        const form = action === 'move'
+          ? await showLibraryMove(current, editorLibrary.data.assets, options.map(item => ({ value: item.id })), { title: '移动到 Class', invalidLabel: '请选择 Class', includeHidden: true, kinds: ['folder', 'class'] })
+          : await showForm('重命名', [{ key: 'name', label: '名称', value: current.name }]); if (!form) return;
         await libraryRequest(action, { id: current.id, version: current.version, ...(action === 'move' ? { parent_id: form.parent } : { name: form.name }) }, true); await refresh();
       },
       assetMenu(asset) { return [['重命名', () => library.organize(asset, 'rename')], ['删除', () => library.deleteAsset(asset)]]; },

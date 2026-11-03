@@ -52,6 +52,7 @@ import { videoPrefs, setVideoPref } from '../stores/gallerySettings.js';
 import { vocabCacheClear } from '../stores/vocab.js';
 import { vocabAutocompleteMatch, developerMode } from '../stores/gallerySettings.js';
 import { PLV4Prompt } from '../components/PLV4Prompt.js';
+import { MediaBrowser } from '../components/MediaBrowser.js';
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 20;
@@ -91,7 +92,7 @@ export function joinNovelAIPromptParts(parts) {
 
 export const DetailView = defineComponent({
   name: 'DetailView',
-  components: { Autocomplete, ConfirmModal, IconButton, PLV4Prompt },
+  components: { Autocomplete, ConfirmModal, IconButton, PLV4Prompt, MediaBrowser },
   props: { id: { type: Number, required: true } },
   setup(props) {
     const loading = ref(true);
@@ -206,7 +207,11 @@ export const DetailView = defineComponent({
       window.addEventListener('mouseup', onAsideSplitUp, true);
     }
 
+    let recordController = null, recordSequence = 0;
     async function fetchRecord(id, opts = {}) {
+      recordController?.abort();
+      recordController = new AbortController();
+      const signal = recordController.signal, token = ++recordSequence;
       const silent = !!(opts && opts.silent);
       if (!silent) {
         loading.value = true;
@@ -214,17 +219,18 @@ export const DetailView = defineComponent({
         record.value = null;
       }
       try {
-        const next = await api.get(`/image/${id}`);
-        if (Number(next.id) !== Number(id)) return;
+        const next = await api.get(`/image/${id}`, { signal });
+        if (signal.aborted || token !== recordSequence || Number(props.id) !== Number(id)) return;
         record.value = next;
         syncTagDraft();
       } catch (exc) {
+        if (signal.aborted || token !== recordSequence) return;
         if (!silent) {
           error.value = exc;
           record.value = null;
         }
       } finally {
-        if (!silent) loading.value = false;
+        if (token === recordSequence) loading.value = false;
       }
     }
 
@@ -303,7 +309,11 @@ export const DetailView = defineComponent({
     // in-place refresh: it never nulls the ids and never touches
     // neighborsLoading (that flag is bound to the nav buttons' :disabled),
     // so an unchanged answer re-renders nothing at all.
+    let neighborsController = null, neighborsSequence = 0;
     async function fetchNeighbors(id, opts = {}) {
+      neighborsController?.abort();
+      neighborsController = new AbortController();
+      const signal = neighborsController.signal, token = ++neighborsSequence;
       const silent = !!(opts && opts.silent);
       if (!silent) {
         neighborsLoading.value = true;
@@ -312,13 +322,14 @@ export const DetailView = defineComponent({
       }
       try {
         const q = apiQueryObject();
-        const nb = await api.get(`/image/${id}/neighbors`, { query: q });
+        const nb = await api.get(`/image/${id}/neighbors`, { query: q, signal });
         // A silent refresh can land after the user moved on — the ids it
         // carries belong to the previous image, so drop them.
-        if (Number(props.id) !== Number(id)) return;
+        if (signal.aborted || token !== neighborsSequence || Number(props.id) !== Number(id)) return;
         prevId.value = (typeof nb.prev_id === 'number') ? nb.prev_id : null;
         nextId.value = (typeof nb.next_id === 'number') ? nb.next_id : null;
       } catch (exc) {
+        if (signal.aborted || token !== neighborsSequence) return;
         // Non-fatal: leave prev/next null, user can still navigate
         // manually. We don't surface this error — the main load state
         // is the authoritative one. A silent refresh keeps what it already
@@ -328,7 +339,7 @@ export const DetailView = defineComponent({
           nextId.value = null;
         }
       } finally {
-        if (!silent) neighborsLoading.value = false;
+        if (token === neighborsSequence) neighborsLoading.value = false;
       }
     }
 
@@ -355,7 +366,7 @@ export const DetailView = defineComponent({
       // (i.e. what we'd wrap to when "next" is clicked at the tail).
       // mode='last'  → reverse the sort direction to grab the tail.
       const baseQ = apiQueryObject();
-      const q = { ...baseQ, limit: 1 };
+      const q = { ...baseQ, limit: 1, count: false };
       if (mode === 'last') {
         const cur = filterState.sort.dir || 'desc';
         q.dir = cur === 'desc' ? 'asc' : 'desc';
@@ -708,6 +719,8 @@ export const DetailView = defineComponent({
     });
 
     onBeforeUnmount(() => {
+      recordController?.abort();
+      neighborsController?.abort();
       window.removeEventListener('keydown', onDetailKeydown);
       window.removeEventListener('mousemove', onAsideSplitMove, true);
       window.removeEventListener('mouseup', onAsideSplitUp, true);
@@ -740,6 +753,10 @@ export const DetailView = defineComponent({
       tx.value = 0;
       ty.value = 0;
     });
+    watch(() => apiQueryObject(), () => {
+      cancelNeighborsRefresh();
+      void fetchNeighbors(props.id);
+    }, { deep: true });
 
     const meta = computed(() => (record.value && record.value.metadata) || {});
     const generation = computed(() => {
@@ -1155,6 +1172,7 @@ export const DetailView = defineComponent({
       </div>
 
       <div v-else class="dv-body">
+        <MediaBrowser :current-id="id" />
         <div class="dv-left">
           <!-- A clip gets the plain canvas: pan/zoom on a playing video fights
                the scrub bar for the same pointer, and the frame is already

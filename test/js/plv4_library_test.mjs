@@ -62,8 +62,8 @@ test('Folder storage and Class pools have distinct menus, placement choices and 
  assert.deepEqual(p.parentOptions('tag').map(n=>n.value),['C']);
 });
 
-test('Library tree hides loose tags and preserves nested blocks, previews and two insertion handles',()=>{
- const p=panel();p.data.assets=[{id:'P',kind:'class',name:'Pool',parent_id:null},{id:'T',kind:'tag',name:'tag',parent_id:'P'},{id:'B',kind:'block',name:'Combo',parent_id:'P'},{id:'B/i4',kind:'block',name:'Child',parent_id:'B'}];
+test('Library tree hides loose tags and preserves public nested blocks, previews and two insertion handles',()=>{
+ const p=panel();p.data.assets=[{id:'P',kind:'class',name:'Pool',parent_id:null},{id:'T',kind:'tag',name:'tag',parent_id:'P'},{id:'B',kind:'block',name:'Combo',parent_id:'P'},{id:'B/i4',kind:'block',name:'Child',parent_id:'B',owner_id:'B',library_visibility:'public'}];
  p.renderTree(); assert.deepEqual(p.tree.children.map(n=>n.dataset.kind),['class','block','block']);
  for(const row of p.tree.children.filter(n=>n.dataset.kind==='block')) assert.deepEqual(row.children.filter(n=>n.dataset.insertMode).map(n=>n.dataset.insertMode),['block','prompts']);
  assert.deepEqual(p.tree.children.map(n=>n.dataset.depth),[0,1,2]);
@@ -78,6 +78,15 @@ test('Library tree hides loose tags and preserves nested blocks, previews and tw
  assert.ok(p.tree.children.every(n=>n.children.some(n=>n.title==='预览 tag')));
  assert.ok(p.tree.children.every(n=>!n.children.some(n=>n.title==='编辑内容和设置'||n.textContent==='⚙')));
  p.query='tag';p.renderTree();assert.deepEqual(p.tree.children.map(n=>n.dataset.assetId),['P']);
+});
+
+test('Private subblocks are absent from tree, search and destinations even in an old index',()=>{
+ const p=panel();p.data.assets=[{id:'B',kind:'block',name:'Saved',parent_id:null},
+  {id:'B/private',owner_id:'B',kind:'block',name:'Private name',parent_id:'B'},
+  {id:'B/public',owner_id:'B',library_visibility:'public',kind:'block',name:'Public name',parent_id:'B'}];
+ p.renderTree();assert.deepEqual(p.tree.children.map(n=>n.dataset.assetId),['B','B/public']);
+ assert.deepEqual(p.parentOptions('block').map(n=>n.value),['','B','B/public']);
+ p.query='private';p.renderTree();assert.equal(p.tree.children[0].dataset.assetId,undefined);
 });
 
 test('LoRA Classes and their descendants stay out of Library rows, search and destinations',()=>{

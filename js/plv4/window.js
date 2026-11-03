@@ -8,7 +8,7 @@ import { BlockView } from './block_view.js';
 import { LibraryPanel } from './library_panel.js';
 import { FolderPage } from './folder_page.js';
 import { libraryRequest } from './asset_client.js';
-import { showLibraryClass } from './library_dialogs.js';
+import { showLibraryClass, showLibraryPicker } from './library_dialogs.js';
 import './completion.js';
 import { ownHistoryKey, installWorkflowUndoGuard } from './history_shortcuts.js';
 import { NativeEditorInput, showEditorContextMenu, showEditorFind } from '../plv3/text_editing.js';
@@ -21,6 +21,7 @@ import { MaskLibraryPanel, maskStyles, MASK_EVENT, maskRequest } from './mask_li
 import { closeMaskSelector } from './mask_region.js';
 import { maskIconButton } from './mask_ui.js';
 import { isMoss, containerForms, insertForms, mossAllows } from './output_mode.js';
+import { publicationStates } from './block_publication.js';
 
 export class PLv4Window {
   constructor(app) { this.app = app; this.sessions = new NodeSessions(app); this.generation = 0; this.visible = false; this.context = null; this.seedNode = null; this.libraryTabs = new Map(); this.closedNodes = new Set(); window.xyzPLv4OpenFolder = id => this.run(() => this.openFolder(id)); }
@@ -379,7 +380,7 @@ export class PLv4Window {
     for (const mode of ['syntax', 'block', 'preview']) this.modes.querySelector(`.plv4-mode-${mode}`).classList.toggle('active', session.view === mode);
     const errors = session.projection.diagnostics.filter(d => d.severity === 'error');
     this.status.classList.toggle('plv4-error', errors.length > 0);
-    this.status.textContent = errors.length ? errors.map(d => `[${d.code}] ${d.message}`).join(' · ') : this.context.asset ? 'Library block 本地编辑 · Save 保存共享修改' : '所有随机使用 ComfyUI 节点 seed';
+    this.status.textContent = errors.length ? errors.map(d => `[${d.code}] ${d.message}`).join(' · ') : this.context.asset ? 'Library block · 修改自动保存到库' : '所有随机使用 ComfyUI 节点 seed';
     if (session.view === 'block') { this.blockView.render(this.context); if (restore) this.blocks.scrollTop = this.context.scroll || 0; }
     if (session.view === 'syntax') {
       if (restore && this.context.syntaxState) this.pane.editor.restoreViewState(this.context.syntaxState);
@@ -428,7 +429,10 @@ export class PLv4Window {
   refreshLibraryBindings() {
     if (!this.visible || !this.context) return;
     if (this.context.session.view === 'block') this.blockView.render(this.context);
-    if (!this.shell.details.contains(document.activeElement)) this.details.render(this.context.session, { keepOwner: true });
+    // DetailsPane queues mounts across pointer gestures and unfinished fields.
+    // Skipping render here loses the invalidation permanently when a Settings
+    // control retains focus after saving a new Class candidate.
+    this.details.render(this.context.session, { keepOwner: true });
   }
   sendLora(node, info, graph = this.app.graph, epoch = this.graphEpoch || 0) {
     return this.transition(async () => {
@@ -733,7 +737,11 @@ export class PLv4Window {
     await this.setView('block'); await this.locate(row.id); this.blockView.focusInput(row.id);
   }
   openLibrary(context, permanent = false) { return this.transition(() => this._openLibrary(context, permanent)); }
-  openLibraryAsset(asset, permanent = false) { return this.transition(async () => this._openLibrary(await this.library.assetContext(asset), permanent)); }
+  openLibraryAsset(asset, permanent = false) { return this.transition(async () => {
+    // Commit the active Library editor before reading a child/parent snapshot.
+    await this.flushEditor();
+    return this._openLibrary(await this.library.assetContext(asset), permanent);
+  }); }
   async _openLibrary(context, permanent = false) {
     if (this.context?.asset && !this.context.session.valid) throw new Error('请先修复当前 Library block 原稿');
     await this.flushEditor();
@@ -790,6 +798,24 @@ export class PLv4Window {
     if (result) return this.command({ type: 'SetMetadata', id: row.id, patch: { pool: result.id || null } });
   }
 
+  async togglePublication(id) {
+    const context = this.context;
+    if (!context?.asset) return;
+    await this.flushEditor();
+    const root = context.session.projection.tree.children[0];
+    const state = publicationStates(root).get(id);
+    if (!state?.allowed) throw new Error('请先将父 subblock 设为 Public');
+    const row = indexTree(context.session.projection.tree).get(id);
+    const patch = { library_visibility: state.visibility === 'public' ? 'private' : 'public' };
+    if (patch.library_visibility === 'public' && !row.meta?.name?.trim()) {
+      const result = await showForm('设置 Public subblock 名称', [{ key: 'name', label: '名称', value: '', required: true }]);
+      if (!result) return;
+      patch.name = result.name.trim();
+      if (!patch.name) throw new Error('Public subblock 必须有名称');
+    }
+    if (this.context !== context) throw new Error('当前标签已切换，请重新操作');
+    return this.command({ type: 'SetMetadata', id, patch });
+  }
   async saveNodeAsBlock() {
     if (!this.context?.node || this.folderContext) throw new Error('请选择工作流节点');
     const context = this.context;
@@ -806,20 +832,33 @@ export class PLv4Window {
     if (row.form === 'root' && !wholeNode) return this.saveDocument();
     await this.library.reload(); const source = row.meta?.source;
     const linked = source?.kind === 'block' && this.library.data.assets.some(a => a.id === source.id);
-    const modes = linked ? [{ value: 'overwrite', label: '覆盖来源' }, { value: 'new', label: '另存为新 block' }] : [{ value: 'new', label: '保存为新 block' }];
-    const folder = linked ? this.library.data.assets.find(a => a.id === source.id).folder_id : '';
-    const result = await showForm('保存 block', [{ key: 'mode', label: '保存方式', value: linked ? 'overwrite' : 'new', options: modes }, { key: 'name', label: '名称', value: row.meta?.name || context.name || context.node?.title || 'Block' }, { key: 'folder', label: '位置', value: folder || '', options: this.library.folderOptions() }]); if (!result) return;
+    const modes = linked && !context.asset ? [{ value: 'overwrite', label: '覆盖来源' }, { value: 'new', label: '另存为新 block' }] : [{ value: 'new', label: '保存为新 block' }];
+    let folder = linked ? this.library.data.assets.find(a => a.id === source.id) : null;
+    const seen = new Set();
+    while (folder && folder.kind !== 'folder' && !seen.has(folder.id)) { seen.add(folder.id); folder = this.library.data.assets.find(a => a.id === folder.parent_id); }
+    const result = await showLibraryPicker(this.library.data.assets, this.library.folderOptions(), {
+      title: '保存 block', submitLabel: '保存', key: 'folder', value: folder?.kind === 'folder' ? folder.id : '', kinds: ['folder'],
+      publicationRoot: row,
+      fields: [{ key: 'mode', label: '保存方式', value: linked && !context.asset ? 'overwrite' : 'new', options: modes }, { key: 'name', label: '名称', value: row.meta?.name || context.name || context.node?.title || 'Block', required: true }],
+    }); if (!result) return;
     if (this.context !== context || this.folderContext) throw new Error('当前标签已切换，请重新保存');
-    const response = await this.command({ type: 'SaveLibrary', id: row.id, ...(wholeNode ? { whole_block: true } : {}), name: result.name, folder_id: result.folder || null, ...(linked && result.mode === 'overwrite' ? { asset_id: source.id, version: source.version } : {}) });
-    if (this.context.asset && row.id === this.context.session.state.doc.root.children[0].id) {
-      this.context.asset = response.asset; this.context.name = response.asset.path; this.context.savedRevision = this.context.session.revision; this.renderTabs();
-    }
+    // A Library editor already writes to its own asset. Saving another copy must
+    // not retarget that editor or rename the original through autosave.
+    const snapshotOf = node => node.id === row.id ? node : node.children?.map(snapshotOf).find(Boolean);
+    const response = context.asset
+      ? await libraryRequest('save_block', { snapshot: snapshotOf(context.session.state.doc.root), publication: result.publication, name: result.name, folder_id: result.folder || null }, true)
+      : await this.command({ type: 'SaveLibrary', id: row.id, publication: result.publication, ...(wholeNode ? { whole_block: true } : {}), name: result.name, folder_id: result.folder || null, ...(linked && result.mode === 'overwrite' ? { asset_id: source.id, version: source.version } : {}) });
     await this.library.reload(); toast('Block 已保存'); return response;
   }
   async saveDocument() {
     if (!this.context?.session) throw new Error('请选择工作流节点');
+    const context = this.context;
     await this.flushEditor(); await this.library.reload();
-    const result = await showForm('保存完整 Document', [{ key: 'name', label: '名称', value: this.context.node?.title || 'Document' }, { key: 'folder', label: '位置', value: '', options: this.library.folderOptions() }]); if (!result) return;
+    const result = await showLibraryPicker(this.library.data.assets, this.library.folderOptions(), {
+      title: '保存完整 Document', submitLabel: '保存', key: 'folder', kinds: ['folder'],
+      fields: [{ key: 'name', label: '名称', value: context.node?.title || 'Document', required: true }],
+    }); if (!result) return;
+    if (this.context !== context || this.folderContext) throw new Error('当前标签已切换，请重新保存');
     const response = await this.command({ type: 'SaveLibrary', document: true, name: result.name, folder_id: result.folder || null });
     await this.library.reload(); return response;
   }

@@ -5,6 +5,13 @@ import { spawnSync } from 'node:child_process';
 const load = code => import('data:text/javascript;base64,' + Buffer.from(code + '\n//# sourceURL=text-editing-under-test.js').toString('base64'));
 const { showEditorContextMenu, showEditorFind } = await load(await readFile(new URL('../../js/plv3/text_editing.js', import.meta.url), 'utf8'));
 globalThis.document = { activeElement: null };
+globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+function findLayout() {
+  return {
+    _findInput: { domNode: { getBoundingClientRect: () => ({ width: 240 }) }, inputBox: { layout() {} } },
+    _replaceInput: { inputBox: { layout() {} } },
+  };
+}
 function events(target) {
   target.handlers={};
   target.addEventListener=(name,handler)=>{target.handlers[name]=handler;};
@@ -35,7 +42,7 @@ test('Find and replace mounts the same Monaco widget/controller and restores it 
   let cursor, change, focused, disposed = 0;
   const state = { isRevealed: true, onFindReplaceStateChange(fn) { change = fn; return { dispose() { disposed++; } }; } };
   const controller = { async start(options) { assert.equal(options.forceRevealReplace, true); }, getState: () => state,
-    _widget: { getDomNode: () => node, focusReplaceInput() { focused = 'replace'; }, focusFindInput() { focused = 'find'; } } };
+    _widget: { ...findLayout(), getDomNode: () => node, focusReplaceInput() { focused = 'replace'; }, focusFindInput() { focused = 'find'; } } };
   let overlay=controller._widget,layouts=0;
   const pane = { editor: { getContribution: () => controller, getSelection: () => 'match', onDidChangeCursorSelection(fn) { cursor = fn; return { dispose() { disposed++; } }; },
     removeOverlayWidget(widget){assert.equal(widget,overlay);overlay=null;node.parentNode=null;},
@@ -51,6 +58,44 @@ test('Find and replace mounts the same Monaco widget/controller and restores it 
   cursor(); assert.deepEqual(matches, ['match', 'match']);
   state.isRevealed = false; change(); assert.equal(container.hidden, true);
   binding.dispose(); assert.equal(node.parentNode, parent); assert.equal(disposed, 2);assert.equal(overlay,controller._widget);assert.equal(layouts,1);
+});
+
+test('borrowed Find measures visible inputs on mount, expansion and resize, and stops observing on dispose',async()=>{
+  const OriginalObserver=globalThis.ResizeObserver;
+  let observer,stateChanged,width=260,mounted=false;
+  const measured=[];
+  globalThis.ResizeObserver=class {
+    constructor(callback){observer=this;this.callback=callback;}
+    observe(node){this.node=node;}
+    disconnect(){this.disconnected=true;}
+  };
+  try {
+    const node={},container=events({hidden:true,contains:()=>false,replaceChildren(){mounted=true;}});
+    const state={isRevealed:true,isReplaceRevealed:true,onFindReplaceStateChange(fn){stateChanged=fn;return{dispose(){}};}};
+    const widget={...findLayout(),getDomNode:()=>node,focusFindInput(){},focusReplaceInput(){}};
+    widget._findInput.domNode.getBoundingClientRect=()=>{
+      assert.ok(mounted&&!container.hidden,'measure after the widget has moved out of hidden Source');
+      return{width};
+    };
+    widget._findInput.inputBox.layout=()=>measured.push('find');
+    widget._replaceInput.inputBox.layout=()=>{
+      assert.ok(state.isReplaceRevealed,'never cache the height of a hidden replacement input');
+      measured.push('replace');
+    };
+    const controller={start:async()=>{},getState:()=>state,_widget:widget};
+    const pane={editor:{getContribution:()=>controller,getSelection:()=>({}),removeOverlayWidget(){},addOverlayWidget(){},layoutOverlayWidget(){},onDidChangeCursorSelection:()=>({dispose(){}})}};
+    const binding=await showEditorFind(pane,container,true,()=>{});
+    assert.deepEqual(measured,['find','replace']);assert.equal(widget._replaceInput.width,260);
+    assert.equal(observer.node,node);
+    width=180;observer.callback();assert.equal(widget._replaceInput.width,180);
+    state.isReplaceRevealed=false;stateChanged({isReplaceRevealed:true});
+    assert.equal(measured.at(-1),'find');
+    state.isReplaceRevealed=true;stateChanged({isReplaceRevealed:true});
+    assert.deepEqual(measured.slice(-2),['find','replace']);
+    state.isRevealed=false;stateChanged({isRevealed:true});
+    const count=measured.length;observer.callback();assert.equal(measured.length,count);
+    binding.dispose();assert.equal(observer.disconnected,true);
+  } finally {globalThis.ResizeObserver=OriginalObserver;}
 });
 
 test('borrowed Find stays visible with Monaco hiddenEditor while Source Find retains its hidden rule',async()=>{
@@ -78,7 +123,7 @@ test('showing Block matches retains the Find query/replace caret when native sel
   const input={selectionStart:2,selectionEnd:4,selectionDirection:'backward',isConnected:true,
     matches:selector=>selector==='input,textarea',focus(){focused++;document.activeElement=this;},
     setSelectionRange(start,end,direction){this.selectionStart=start;this.selectionEnd=end;this.selectionDirection=direction;}};
-  const widget={getDomNode:()=>({}),focusFindInput(){document.activeElement=input;},focusReplaceInput(){document.activeElement=input;}};
+  const widget={...findLayout(), getDomNode:()=>({}),focusFindInput(){document.activeElement=input;},focusReplaceInput(){document.activeElement=input;}};
   const state={isRevealed:true,onFindReplaceStateChange:()=>({dispose(){}})};
   const controller={start:async()=>{},_widget:widget,getState:()=>state};
   const container=events({hidden:true,contains:node=>node===input,replaceChildren(){}});
@@ -94,7 +139,7 @@ test('borrowed query Enter/Shift+Enter navigates matches without inserting a tex
   let next=0,previous=0,shown=0;const actions=[];
   const controller={start:async()=>{},moveToNextMatch(){assert.fail('use the arrow action');},moveToPrevMatch(){assert.fail('use the arrow action');},
     getState:()=>({isRevealed:true,onFindReplaceStateChange:()=>({dispose(){}})}),
-    _widget:{getDomNode:()=>({}),focusFindInput(){},focusReplaceInput(){}}};
+    _widget:{...findLayout(), getDomNode:()=>({}),focusFindInput(){},focusReplaceInput(){}}};
   const container=events({hidden:true,contains:()=>false,replaceChildren(){}});
   const pane={editor:{getContribution:()=>controller,getSelection:()=>({}),removeOverlayWidget(){},addOverlayWidget(){},layoutOverlayWidget(){},onDidChangeCursorSelection:()=>({dispose(){}}),
     getAction(id){actions.push(id);return{async run(){if(id==='editor.action.nextMatchFindAction')next++;else if(id==='editor.action.previousMatchFindAction')previous++;else assert.fail(id);}};}}};
@@ -119,7 +164,7 @@ test('borrowed Find enforces live prompt scopes even when Monaco focus toggles s
   const state={isRevealed:true,searchScope:original,change(patch){Object.assign(this,patch);listener?.(patch);},
     onFindReplaceStateChange(fn){listener=fn;return{dispose(){listener=null;}};}};
   const controller={async start(options,patch){state.change(patch);},getState:()=>state,
-    _widget:{getDomNode:()=>({}),focusFindInput(){state.change({searchScope:original});},focusReplaceInput(){}}};
+    _widget:{...findLayout(), getDomNode:()=>({}),focusFindInput(){state.change({searchScope:original});},focusReplaceInput(){}}};
   const container=events({hidden:true,contains:()=>false,replaceChildren(){}});
   const pane={editor:{getContribution:()=>controller,getSelection:()=>({}),removeOverlayWidget(){},addOverlayWidget(){},layoutOverlayWidget(){},onDidChangeCursorSelection:()=>({dispose(){}})}};
   const binding=await showEditorFind(pane,container,false,()=>{}, {searchScope:()=>desired});
@@ -188,6 +233,30 @@ print(json.dumps(projection(state),ensure_ascii=True))`],{input:JSON.stringify(s
   assert.ok(spans.every(span=>!/[\r\n]/.test(source.slice(...span))),'scopes cannot expand to include complete Source lines');
 });
 
+test('Blocks search excludes fixed header-only LoRA invocations but retains trigger text and visible inline LoRAs', {skip:!python},async()=>{
+  const result=spawnSync(python,['-c',`import json
+from prompt_library_v4.model import EditorState,projection
+from prompt_library_v4.commands import apply_command
+state=EditorState.create('Amber flower, <lora:inline_Amber:0.5>')
+def command(kind, **args):
+    global state
+    state=apply_command(state,dict(type=kind,revision=state.revision,**args))
+command('InsertLora',lora=dict(id='a'*64,name='Amber',relative='characters/Amber.safetensors'),pool_id='offline-pool')
+block=state.doc.root.children[-1]
+command('InsertBlock',parent_id=block.id,text='{ Amber trigger, ordinary }')
+print(json.dumps(dict(text=state.text,tree=projection(state)['tree'])))`],{encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  const {text,tree}=JSON.parse(result.stdout);
+  globalThis.loraFindHelpers=await load(await readFile(new URL('../../js/plv4/prompt_text.js',import.meta.url),'utf8'));
+  const {blockFindSpans}=await load('const {inlinePrompt,promptDisplay}=globalThis.loraFindHelpers;\n'+(await readFile(new URL('../../js/plv4/block_find.js',import.meta.url),'utf8')).replace(/^import .*;\r?\n/gm,''));
+  const spans=blockFindSpans(tree,text),visible=spans.map(span=>text.slice(...span)).join('\n');
+  assert.ok(!visible.includes('characters/Amber.safetensors'),'fixed invocation has no native text field to highlight');
+  assert.ok(visible.includes('Amber flower')&&visible.includes('Amber trigger'),'do not exclude the LoRA Block subtree');
+  assert.ok(visible.includes('<lora:inline_Amber:0.5>'),'a literal LoRA displayed in a normal run remains searchable');
+  assert.equal([...visible.matchAll(/Amber/g)].length,3);
+  assert.equal([...text.matchAll(/Amber/g)].length,4,'Source retains the complete invocation');
+});
+
 test('the production Block window passes prompt scopes to Find and an empty block cannot fall back to all Source',async()=>{
   const helpers=await load(await readFile(new URL('../../js/plv4/prompt_text.js',import.meta.url),'utf8'));
   globalThis.windowFindHelpers=helpers;
@@ -199,14 +268,14 @@ test('the production Block window passes prompt scopes to Find and an empty bloc
   let listener;
   const state={isRevealed:true,searchScope:null,change(patch){Object.assign(this,patch);listener?.(patch);},onFindReplaceStateChange(fn){listener=fn;return{dispose(){listener=null;}};}};
   const controller={async start(options,patch){state.change(patch);},getState:()=>state,
-    _widget:{getDomNode:()=>({}),focusFindInput(){},focusReplaceInput(){}}};
+    _widget:{...findLayout(), getDomNode:()=>({}),focusFindInput(){},focusReplaceInput(){}}};
   const text='[include_in_base]: { cloak }',start=text.indexOf('cloak');
   const root={kind:'group',form:'root',span:[0,text.length],effective:true,children:[{kind:'item',effective:true,span:[start,start+5],children:[]}]};
   const win=Object.create(PLv4Window.prototype);
   win.context={session:{view:'block',text,projection:{tree:root}}};
   win.shell={center:{append(){}}};win.blockView={closeEditor(){}};
   win.setTextSelection=()=>{};win.showBlockMatch=()=>{};
-  win.pane={model:()=>({getPositionAt:at=>({lineNumber:1,column:at+1})}),monaco:{Range:{fromPositions:(a,b)=>({startLineNumber:a.lineNumber,startColumn:a.column,endLineNumber:b.lineNumber,endColumn:b.column})}},
+  win.pane={model:()=>({getPositionAt:at=>({lineNumber:1,column:at+1}),onDidChangeContent:()=>({dispose(){}})}),monaco:{Range:{fromPositions:(a,b)=>({startLineNumber:a.lineNumber,startColumn:a.column,endLineNumber:b.lineNumber,endColumn:b.column})}},
     editor:{getContribution:()=>controller,getSelection:()=>({}),removeOverlayWidget(){},addOverlayWidget(){},layoutOverlayWidget(){},onDidChangeCursorSelection:()=>({dispose(){}})}};
   await win.openBlockFind(false,{span:[start,start]});
   assert.deepEqual(state.searchScope,[{startLineNumber:1,startColumn:start+1,endLineNumber:1,endColumn:start+6}]);
@@ -241,7 +310,7 @@ test('Enter and the actual arrow action highlight the same Block text while the 
     const selection=()=>({getStartPosition:()=>({lineNumber:1,column:selected[0]+1}),getEndPosition:()=>({lineNumber:1,column:selected[1]+1})});
     const input={value:'cl',selectionStart:2,selectionEnd:2,isConnected:true,matches:()=>true,closest:()=>({}),focus(){document.activeElement=this;},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b;}};
     const state={isRevealed:true,matchesCount:2,onFindReplaceStateChange(fn){stateChanged=fn;return{dispose(){}};}};
-    const controller={async start(){},getState:()=>state,_widget:{getDomNode:()=>({}),focusFindInput(){input.focus();},focusReplaceInput(){input.focus();}}};
+    const controller={async start(){},getState:()=>state,_widget:{...findLayout(), getDomNode:()=>({}),focusFindInput(){input.focus();},focusReplaceInput(){input.focus();}}};
     const container=events({hidden:true,contains:node=>node===input,replaceChildren(){}});
     const nextAction={async run(){selected=[7,9];cursor();}};
     const editor={getContribution:()=>controller,getSelection:selection,removeOverlayWidget(){},addOverlayWidget(){},layoutOverlayWidget(){},
@@ -268,7 +337,7 @@ test('Enter and the actual arrow action highlight the same Block text while the 
 
 test('the vendored Monaco provides the exact reused menu and Find APIs', async () => {
   const source = await readFile(new URL('../../web/monaco/vs/editor/editor.main.js', import.meta.url), 'utf8');
-  for (const name of ['_getMenuActions(', '_keybindingFor(', 'editor.contrib.findController', 'focusFindInput()', 'focusReplaceInput()', 'onFindReplaceStateChange']) assert.ok(source.includes(name), name);
+  for (const name of ['_getMenuActions(', '_keybindingFor(', 'editor.contrib.findController', 'focusFindInput()', 'focusReplaceInput()', 'onFindReplaceStateChange', '_findInput.inputBox.layout()', '_replaceInput.inputBox.layout()', '_replaceInput.width=']) assert.ok(source.includes(name), name);
 });
 
 test('Create as block preserves a collapsed cursor target and passes a partial string selection unchanged', async () => {

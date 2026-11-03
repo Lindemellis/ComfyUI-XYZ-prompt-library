@@ -23,6 +23,7 @@ Folder-pool stage closed on **2026-10-08**; LoRA / AVG / native-input and menu f
 - **Content and Pool stay separate.** Content follows actual order, edits descendants and retains disabled rows in place. Pool uses + to append, marks added regardless of enabled, offers independent type/unused filters and fold controls. Existing candidates are not re-enabled, reordered or made the active detail target.
 - Class pages edit loose tags recursively, sorting each layer alphabetically; Folder clicks fold/expand the Library tree without opening pages/tabs. Settings Pool sorts peer tags/Classes/Blocks alphabetically, while Content and saved data retain actual order. Library blocks reuse Node Blocks UI. One temporary italic Library tab is replaced during Class/Block browsing and pinned by editing/double-click. Class insertion uses a dedicated handle to create an empty bound block; dropping does not change an existing block's binding.
 - LoRA trigger pools are Classes. Hide LoRA Classes/their descendants and saved LoRA Blocks from ordinary Library tree/search/pages/selectors/Source Library paths using library_hidden; keep their full records for LoRA browser, fixed bindings and Pool. LoRA pages can edit their hidden Subclasses. Do not remove their data to hide them.
+- **Library editing/publication (2026-11-03 publication).** Completed edits to an opened Library Block auto-save through the existing single-writer/version guard, including Undo/Redo; Node copies require explicit overwrite. Text drafts commit on blur/flush; invalid Source never overwrites a valid snapshot. Subblocks default Private and unnamed; only Public subblocks through a complete Public ancestor chain appear in the tree. Public sibling names are unique; Private descendants stay Private when moved out. `meta.library_visibility` does not affect compilation or create independent assets. Manual tree expansion persists; new entries start collapsed. These rules supersede older explicit-save/all-subblocks-visible descriptions.
 - model.py/commands.py own stateless POST /xyz/plv4/document/{open,command,compile}. assets.py/hierarchy.py own single-writer snapshots and /xyz/plv4/library/{read,mutate,migrate}. document_session.js owns queue/history; host_sessions.js keys nodes by object identity, not numeric ID.
 - Reuse js/plv3/editor_core.js PromptEditor and text_editing.js; do not fork Monaco/TagAC/grammar. Native TextRun uses plaintext-only; Enter / Backspace / Delete are browser-native, with no manual newline edits or caret reset. Exclude decorations and the native terminal display newline from source offsets. Toggles preserve user blank lines; structural formatting is local. Empty/run typography is shared; boundaries only occupy layout during drag preview.
 - Header More has hover sibling/child submenus for ordinary / Schedule / Region / AVG blocks, retaining entry and nesting restrictions. Opening it must precede native-input blur commit, so render cannot remove a pointer target between press/release. Test this with actual mouse events after auto-focus and body edits; DOM click alone misses the regression.
@@ -641,6 +642,17 @@ drop it. `node.configure` is wrapped so the workflow-load restore is not mistake
 
 ## Agent (`agent_nodes/` + `js/xyz_agent_launcher.js` + `js/xyz_agent_output.js`)
 
+**2026-11-01 sync:** backend fork merges upstream `5bfe534` (0.52.206) and panel
+fork merges `54603d5` (0.15.184), on local `codex/sync-upstream-20261101` branches.
+`js/agent/sidebar_controls.js` mounts start/connect and rules/presets in the
+existing Agent sidebar; the panel handles `cmcp:connect-request` using its own
+connection state machine. XYZ Tools remains a compatibility entry. WebSocket
+default 9199; the launcher pins HTTP canvas MCP 9181 for the existing Pi setup,
+preserving its `/current` URL without rewriting personal Pi files. The current
+Pi/model settings stay unchanged pending the user's choice. DeepSeek direct
+Chat Completions now retains `reasoning_content` across tool and user turns.
+See `agent_nodes/README.md` for connection options and validation boundaries.
+
 An agent that reads and edits the LIVE graph, chats in a ComfyUI sidebar, and writes
 prompts for whatever model the canvas actually runs. The chat UI and its brain are
 **artokun's comfyui-mcp** (panel + orchestrator, MIT); this pack supplies the parts
@@ -799,8 +811,9 @@ full→now-all, incremental→now-new-only), `related_tags.synced_at` (per-pair,
 
 ## Frontend (`js/`)
 
-- `plv3.js` + `plv3/` — PLv3 windows (see the PLv3 section). `window.plv3 = { window, library }` is the handle the top bar opens.
-- `gallery_topbar.js` — the gallery button + the **XYZ Tools dropdown** (PLv3, TagDB, Krita, agent, settings)
+- `plv4/` — current Blocks/Source/Preview window, Library and Mask Library; shared Monaco/TagAC remain in `plv3/`.
+- `plv3.js` — compatibility adapter for shared node hosts; retired V3 windows/global UI handles are not registered.
+- `gallery_topbar.js` — the gallery button + the **XYZ Tools dropdown** (PLv4, TagDB, Krita, agent, settings)
 - `xyz_mask_editor.js` / `xyz_attach_masks.js` / `xyz_krita.js` / `xyz_cache.js` — the mask, Krita and cache nodes
 - `node.py` — shared `ByPassTypeTuple` helper used by dynamic mixed-type outputs
 - `tagac.js` — global English Danbooru/Gelbooru tag autocomplete for prompt textareas and PLv3 adapters.
@@ -835,11 +848,11 @@ Some tests need ComfyUI running (`test/t45_test.py` etc.) — these are probe/in
 | File | Purpose |
 |---|---|
 | `__init__.py` | Node registration + the setup() calls for every subsystem |
-| `node.py` | Core node implementations (Concatenate, Replace, Clip Encode, Random Picker) |
-| `prompt_library_v3/parser.py` | PLv3 text → AST **with source spans**; strict vs recovering modes |
-| `prompt_library_v3/ir.py` | Schedule intervals, region splitting, ambient-text injection |
-| `prompt_library_v3/compile/` | The two backends (`couple`, `mask`) → prompt-control text |
-| `prompt_library_v3/library.py` | expand / blur-sync / presets / links (write-through) |
+| `node.py` | Shared `ByPassTypeTuple` helper; original nodes were removed |
+| `prompt_shared/language/parser.py` | PLv3 text → AST **with source spans**; strict vs recovering modes |
+| `prompt_shared/language/ir.py` | Schedule intervals, region splitting, ambient-text injection |
+| `prompt_shared/language/compile/` | Shared compiler backends; historical V3 paths alias these modules |
+| `prompt_library_v4/assets.py` | Current Library snapshots, publication catalog, versions and Class pools |
 | `mask_nodes/nodes.py` | `XYZ Mask Editor` (rect → MASK, numpy) + `XYZ Attach Masks` (the one prompt-control coupling) |
 | `js/xyz_mask_editor.js` | The rect canvas + dynamic MASK outputs with link-carrying rebuilds |
 | `js/xyz_attach_masks.js` | Dynamic mask inputs, gapless attach order, `IMASK(i)` labels |

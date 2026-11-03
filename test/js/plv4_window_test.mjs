@@ -17,6 +17,24 @@ const { PLv4Window } = await import('data:text/javascript;base64,' + Buffer.from
 const shortcutSource = await readFile(new URL('../../js/plv4/history_shortcuts.js', import.meta.url), 'utf8');
 const { ownHistoryKey, installWorkflowUndoGuard } = await import('data:text/javascript;base64,' + Buffer.from(shortcutSource).toString('base64'));
 
+test('Library candidate invalidations reach Settings while its controls retain focus', t => {
+  const previous = globalThis.document, control = {};
+  globalThis.document = { activeElement: control };
+  t.after(() => { globalThis.document = previous; });
+  const renders = [], session = { view: 'block' };
+  const host = Object.create(PLv4Window.prototype);
+  Object.assign(host, {
+    visible: true, context: { session },
+    shell: { details: { contains: node => node === control } },
+    blockView: { render: context => renders.push(['blocks', context]) },
+    details: { render: (session, options) => renders.push(['settings', session, options]) },
+  });
+  host.refreshLibraryBindings();
+  assert.deepEqual(renders, [['blocks', host.context], ['settings', session, { keepOwner: true }]]);
+  host.visible = false; host.refreshLibraryBindings();
+  assert.equal(renders.length, 2, 'hidden windows defer rendering until reopened');
+});
+
 test('an earlier ComfyUI capture listener cannot execute queued workflow undo for an editor key', async () => {
   let workflowUndos = 0, editorUndos = 0;
   class ChangeTracker {

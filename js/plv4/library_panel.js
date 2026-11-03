@@ -8,14 +8,22 @@ import { cleanPromptInput } from './prompt_text.js';
 import { compactFolders, compareNames } from './folder_tree.js';
 
 import { assetIcon } from './asset_icons.js';
-import { showLibraryDelete, showLibraryMove } from './library_dialogs.js';
+import { showLibraryDelete, showLibraryMove, showLibraryPicker } from './library_dialogs.js';
 
 const kindOrder = { class: 0, folder: 1, block: 2 };
+const EXPANDED_KEY = 'xyz-plv4-library-expanded.v2';
+
+function restoredExpanded() {
+  try {
+    const value = JSON.parse(localStorage.getItem(EXPANDED_KEY) || '[]');
+    return new Set(Array.isArray(value) ? value.filter(id => typeof id === 'string') : []);
+  } catch { return new Set(); }
+}
 
 // Folder storage and Class pools, using the existing snapshot/editor boundary.
 export class LibraryPanel {
   constructor(container, host) {
-    this.container = container; this.host = host; this.query = ''; this.collapsed = new Set(); this.contexts = new Map();
+    this.container = container; this.host = host; this.query = ''; this.expanded = restoredExpanded(); this.collapsed = new Set(); this.contexts = new Map();
     const head = element('div', 'plv4-library-head');
     head.insertAdjacentHTML('afterbegin', '<div class="library-title">Library <span class="eyebrow">LOCAL</span></div>');
     this.title = head.querySelector('.library-title');
@@ -23,19 +31,19 @@ export class LibraryPanel {
     search.oninput = () => { this.query = search.value; this.renderTree(); };
     search.type = 'search';
     const ops = element('div', 'plv4-row library-tools');
-    ops.append(button('▾', '全部展开', () => { this.collapsed.clear(); this.searchCollapsed?.clear(); this.renderTree(); }), button('▸', '全部折叠', () => { this.data?.assets.filter(f => ['folder','class'].includes(f.kind)).forEach(f => this.collapsed.add(f.id)); this.renderTree(); }), button('↻', '刷新 Library', () => this.reload()));
+    ops.append(button('▾', '全部展开', () => this.foldAll(false)), button('▸', '全部折叠', () => this.foldAll(true)), button('↻', '刷新 Library', () => this.reload()));
     ops.append(button('+', '新建 Folder / Class / Block / Document', e => menu(e.currentTarget, [
       ['新建 Folder', () => this.create('folder')], ['新建 Class', () => this.create('class')], ['新建 Block', () => this.create('block')], ['保存完整 Document', () => this.host.saveDocument()], ['加载已存 Document', () => this.loadSavedDocument()],
       ['从 V3 迁移（保留原库）', () => this.migrate()], ['转换旧 Folder 池', () => this.convertPools()],
     ])));
     ops.append(button('LoRA', '浏览 LoRA 和触发词 Class', () => this.host.openLoras?.(this.host.context?.node || this.host.seedNode)));
-    ops.querySelector('[title="全部折叠"]').onclick = () => { const collapsed = this.query ? this.searchCollapsed : this.collapsed; this.data?.assets.filter(a => ['folder','class'].includes(a.kind)).forEach(a => collapsed.add(a.id)); this.renderTree(); };
     for (const control of ops.querySelectorAll('button')) control.classList.add('tiny-button');
     head.append(search, ops); this.tree = element('div', 'plv4-scroll'); this.tree.setAttribute('role', 'tree');
     const note = element('div', 'library-note'); note.hidden = true;
     this.note = note; container.append(head, this.tree, note);
     window.addEventListener('xyz-plv4-library-changed', () => {
-      clearTimeout(this.refreshTimer); this.refreshTimer = setTimeout(() => { if (!container.hidden) this.reload(); }, 150);
+      // Settings also needs the index revision while Masks is the visible pane.
+      clearTimeout(this.refreshTimer); this.refreshTimer = setTimeout(() => { if (!container.hidden || host.visible) this.reload(); }, 150);
     });
   }
   async reload() {
@@ -46,6 +54,10 @@ export class LibraryPanel {
       if (this.data?.revision === current.revision) return;
       if (this.data?.revision !== current.revision) window.dispatchEvent(new CustomEvent('xyz-plv4-library-index', { detail: current.revision }));
       this.data = current;
+      for (const asset of current.assets) {
+        if (this.expanded.has(asset.id)) this.collapsed.delete(asset.id);
+        else this.collapsed.add(asset.id);
+      }
       if (this.note) { this.note.hidden = !current.legacy_pools; this.note.textContent = current.legacy_pools ? '请从 ＋ 菜单选择“转换旧 Folder 池”。' : ''; }
       this.renderTree(); this.host.refreshLibraryBindings?.();
     } catch (error) { if (token === this.reloadToken) this.tree.replaceChildren(element('div', 'plv4-empty', error.message)); }
@@ -85,15 +97,20 @@ export class LibraryPanel {
   parentOptions(kind, asset = null) {
     const allowed = { folder: ['folder'], class: ['folder','class'], tag: ['class'], block: ['folder','block'], document: ['folder'] }[kind];
     const isDescendant = row => { const seen = new Set(); while (row && !seen.has(row.id)) { if (row.id === asset?.id) return true; seen.add(row.id); row = this.data.assets.find(a => a.id === row.parent_id); } return false; };
-    return [...(kind === 'tag' ? [] : [{ value: '', label: 'Library 根目录' }]), ...(this.data?.assets || []).filter(a => !a.library_hidden && !a.lora_root && allowed.includes(a.kind) && !isDescendant(a)).map(a => ({ value: a.id, label: this.path(a) }))];
+    return [...(kind === 'tag' ? [] : [{ value: '', label: 'Library 根目录' }]), ...(this.data?.assets || []).filter(a => (!a.owner_id || a.library_visibility === 'public') && !a.library_hidden && !a.lora_root && allowed.includes(a.kind) && !isDescendant(a)).map(a => ({ value: a.id, label: this.path(a) }))];
   }
   async create(kind, parent = null) {
+    await this.host.flushEditor?.();
     await this.reload();
     const current = parent ? await libraryRequest('get', { id: parent.id }) : null;
     if (kind === 'tag' && current) { await this.openAsset(current); this.host.folderPage.focusTagInput(current.id); return; }
     const local = current?.kind === 'block' ? this.contexts.get(`v4:${current.id}`) : null;
-    if (local && local.session.revision !== local.savedRevision) throw new Error('请先保存父 block 的本地修改，再新建 subblock');
-    const form = await showForm(`新建 ${kind}`, [{ key: 'name', label: '名称', value: '' }, ...(current ? [] : [{ key: 'parent', label: '位置', value: '', options: this.parentOptions(kind) }])]);
+    if (local && local.session.revision !== local.savedRevision) throw new Error('父 Block 仍有未保存草稿，请先修复原稿，再新建 subblock');
+    const privateChild = kind === 'block' && current?.kind === 'block';
+    const fields = [{ key: 'name', label: privateChild ? '名称（可选，Private subblock）' : '名称', value: '', required: !privateChild }];
+    const form = current ? await showForm(`新建 ${kind}`, fields) : await showLibraryPicker(this.data.assets, this.parentOptions(kind), {
+      title: `新建 ${kind}`, submitLabel: '新建', fields,
+    });
     if (!form) return;
     const parentId = current?.id || form.parent || null;
     const selected = parentId ? await libraryRequest('get', { id: parentId }) : null;
@@ -104,7 +121,7 @@ export class LibraryPanel {
   }
   renderAssets(query) {
     if (this.foldQuery !== query) { this.foldQuery = query; this.searchCollapsed = new Set(); }
-    const assets = this.data.assets || [];
+    const assets = (this.data.assets || []).filter(asset => !asset.owner_id || asset.library_visibility === 'public');
     const byParent = new Map();
     for (const asset of assets) { const parent = asset.parent_id ?? null; if (!byParent.has(parent)) byParent.set(parent, []); byParent.get(parent).push(asset); }
     const children = parent => (byParent.get(parent) || []).filter(a => a.kind !== 'tag' && !a.library_hidden && !a.lora_root);
@@ -201,7 +218,12 @@ export class LibraryPanel {
       const opened = await DocumentSession.open({ text: '{ }', scope: 'block' });
       const doc = opened.state.doc; doc.root.children = [expanded.snapshot];
       const ids = []; const collect = n => { ids.push(Number(n.id.slice(1)) || 0); n.children?.forEach(collect); }; collect(doc.root); doc.root.id = 'library-root'; doc.next_id = Math.max(...ids) + 1; opened.dispose();
-      const session = await DocumentSession.open({ doc, scope: 'block' }, { request: libraryContextRequest(asset.id) }); ensureOwner(session); await libraryDocumentRequest.observe(session);
+      const request = libraryContextRequest(asset.id, { asset: latest, onSaved: (saved, revision) => {
+        const renamed = context.name !== saved.path;
+        context.asset = saved; context.name = saved.path; context.savedRevision = revision;
+        if (renamed) this.host.renderTabs?.();
+      } });
+      const session = await DocumentSession.open({ doc, scope: 'block' }, { request }); ensureOwner(session); await libraryDocumentRequest.observe(session);
       context = { key, session, asset: latest, name: latest.path, folded: new Set(), focus: null, scroll: 0, syntaxState: null, savedRevision: session.revision };
       this.contexts.set(key, context);
     }
@@ -222,6 +244,18 @@ export class LibraryPanel {
     const collapsed = this.query ? this.searchCollapsed : this.collapsed;
     const closed = ids.some(id => collapsed.has(id));
     for (const id of ids) { if (closed) collapsed.delete(id); else collapsed.add(id); }
+    if (!this.query) this.persistCollapsed();
+    this.renderTree();
+  }
+  persistCollapsed() {
+    this.expanded = new Set((this.data?.assets || []).filter(a => ['folder', 'class', 'block'].includes(a.kind) && !this.collapsed.has(a.id)).map(a => a.id));
+    try { localStorage.setItem(EXPANDED_KEY, JSON.stringify([...this.expanded])); } catch { /* storage unavailable */ }
+  }
+  foldAll(closed) {
+    const collapsed = this.query ? (this.searchCollapsed ??= new Set()) : this.collapsed;
+    if (closed) this.data?.assets.filter(a => ['folder', 'class', 'block'].includes(a.kind)).forEach(a => collapsed.add(a.id));
+    else collapsed.clear();
+    if (!this.query) this.persistCollapsed();
     this.renderTree();
   }
   async insertAsset(asset, promptsOnly) {
@@ -233,6 +267,7 @@ export class LibraryPanel {
     return [[asset.kind === 'folder' ? '展开 / 折叠' : '打开', () => this.openAsset(asset)], ['重命名', () => this.organize(asset, 'rename')], ...(children[asset.kind] || []).map(([label, kind]) => [label, () => this.create(kind, asset)]), ['移动', () => this.organize(asset, 'move')], ['Delete', () => this.deleteAsset(asset)]];
   }
   async organize(asset, action = 'rename') {
+    await this.host.flushEditor?.();
     await this.reload(); const current = await libraryRequest('get', { id: asset.id });
     const form = action === 'rename'
       ? await showForm('重命名', [{ key: 'name', label: '名称', value: current.name }])
@@ -255,7 +290,9 @@ export class LibraryPanel {
   }
   async loadSavedDocument() {
     await this.reload(); const documents = this.data.saved_documents || []; if (!documents.length) throw new Error('暂无保存的 Document');
-    const form = await showForm('加载 Document', [{ key: 'id', label: 'Document', value: documents[0].id, options: documents.map(d => ({ value: d.id, label: d.path })) }]);
+    const form = await showLibraryPicker([...this.data.assets, ...documents.map(item => ({ ...item, kind: 'document', parent_id: item.parent_id ?? item.folder_id }))], documents.map(item => ({ value: item.id })), {
+      title: '加载 Document', submitLabel: '加载', key: 'id', value: documents[0].id, kinds: ['folder', 'document'], invalidLabel: '请选择 Document',
+    });
     if (form) { const value = await libraryRequest('get', { id: form.id }); await this.host.loadDocument({ doc_json: JSON.stringify(value.data.doc) }); }
   }
   async migrate() {

@@ -31,6 +31,8 @@
 - **Line（行）** —— 分组行（按大小 / 日期 / 首字母）。
 - **Detail（详情）** —— 单张图片的完整元数据（点击图片打开）。
 
+详情页左侧的 **Browse** 缩略图列表继承主页面的筛选和排序，点击即可切换图片或视频。箭头可折叠列表，并记住折叠状态；准星按钮可一键定位当前项，也能展开已折叠的列表。列表按需向前、向后加载，仅渲染附近的缩略图；视频只显示封面。窄窗口默认折叠，展开时覆盖在画布左侧。当前项不符合筛选时，列表会说明原因并继续显示符合条件的结果。
+
 使用 PLV4 的 **metadata → XYZ PLV4 Image Metadata → Aaalice 条件保存图像** 保存 PNG 后，详情页正负提示词可切换 **Source / Prompt / Plain**，默认 Source，支持高亮与复制；LoRA 显示正向与额外调用的最终汇总。无需嵌入 workflow 或保留原 Library。保存链路须安装 Lora Manager，Aaalice 须更新到支持 PLV4 数据包的版本。点击 **Re-read metadata** 只刷新当前图片的解析，不改原图。详见 [PLV4 图片保存说明](../prompt_library_v4/README_zh.md#图片-source-与-xyz-gallery)。
 
 ## 视频
