@@ -665,39 +665,54 @@ def _apply_command(state: EditorState, command: dict) -> EditorState:
         result.check()
         return result
     if kind == 'ExpandLibraryReference':
-        a, b = (python_offset(result.text, offset) for offset in command['span'])
-        if result.text[a:b] != '[' + command['path'] + ']':
+        full_edit = command.get('include_disabled') is True
+        source = full_index(result.doc)[0] if full_edit else result.text
+        a, b = (python_offset(source, offset) for offset in command['span'])
+        if source[a:b] != '[' + command['path'] + ']':
             raise CommandError('stale_reference', 'Library 路径或光标已变化，请重新选择')
         snapshot = DocNode.from_json(command['snapshot'])
         snapshot.enabled = True
         inserted = render(snapshot)
-        result.replace_text(result.text[:a] + inserted + result.text[b:]); result.check()
+        if full_edit:
+            from .block_text import replace_full_text
+            replace_full_text(result, source[:a] + inserted + source[b:], command['parent_id'])
+        else:
+            result.replace_text(source[:a] + inserted + source[b:])
+        result.check()
         tree = projection(result)['tree']
         start = command['span'][0]
         def locate(value):
-            if value['form'] != 'root' and value['span'] and value['span'][0] == start: return value['id']
+            owned = value['full_span'] if full_edit else value['span']
+            if value['form'] != 'root' and owned and owned[0] == start: return value['id']
             return next((found for child in value['children'] if (found := locate(child))), None)
         node = _node(result.doc, locate(tree)); parent = _parents(result.doc)[node.id]
-        part = _clone_ids(result.doc, snapshot); part.id = node.id; part.sep = node.sep
+        part = _clone_ids(result.doc, snapshot); part.id = node.id; part.sep = node.sep; part.enabled = node.enabled
         part.meta['source'] = deepcopy(command['source']); parent.children[parent.children.index(node)] = part
         _locate(result, part.id); result.doc = format_document(refresh_document(format_document(result.doc))); result.check()
     elif kind == "CreateAsBlock":
         result.check()
+        full_edit = command.get('include_disabled') is True
+        source = full_index(result.doc)[0] if full_edit else result.text
         span = command.get('span')
         if not isinstance(span, list) or len(span) != 2:
             raise CommandError('invalid_span', 'select prompt text to create a block')
-        a, b = [python_offset(result.text, at) for at in span]
+        a, b = [python_offset(source, at) for at in span]
         if a >= b:
             raise CommandError('invalid_selection', 'select a non-empty string')
         import re
-        before, body, after = result.text[:a], result.text[a:b], result.text[b:]
+        before, body, after = source[:a], source[a:b], source[b:]
         indent = re.match(r'[ \t]*', before.rsplit('\n', 1)[-1]).group()
         block = '{\n' + indent + '    ' + body + '\n' + indent + '}'
-        result.replace_text(before + block + after)
+        if full_edit:
+            from .block_text import replace_full_text
+            replace_full_text(result, before + block + after, command['parent_id'])
+        else:
+            result.replace_text(before + block + after)
         if not result.valid:
             raise CommandError('invalid_selection', '选择 prompt 内容，避免截断权重、LoRA 或 Schedule 语法')
         def locate(row):
-            if row['kind'] == 'group' and row['form'] == 'brace' and row['span'] and row['span'][0] == span[0]:
+            owned = row['full_span'] if full_edit else row['span']
+            if row['kind'] == 'group' and row['form'] == 'brace' and owned and owned[0] == span[0]:
                 return row['id']
             return next((found for child in row['children'] if (found := locate(child))), None)
         block_id = locate(projection(result)['tree'])
@@ -708,12 +723,17 @@ def _apply_command(state: EditorState, command: dict) -> EditorState:
         anchor = command.get('insert_anchor')
         if anchor is not None and (not isinstance(anchor, dict) or any(key not in ('parent_id','before_id','edge','run_ids') for key in anchor)):
             raise CommandError('invalid_boundary', 'invalid text insertion anchor')
-        result.replace_text(command["text"], edit_parent=anchor.get('parent_id') if anchor else None)
+        full_edit = command.get('include_disabled') is True
+        if full_edit:
+            from .block_text import replace_full_text
+            replace_full_text(result, command['text'], command['parent_id'])
+        else:
+            result.replace_text(command["text"], edit_parent=anchor.get('parent_id') if anchor else None)
         # Native text runs are anchored between actual document children,
         # including parked blocks with no source offsets. Move the complete
         # edited run back into that gap; new text must not push existing run
         # items across a parked block's remembered numeric index.
-        if anchor and result.valid:
+        if anchor and result.valid and not full_edit:
             parent = _node(result.doc, anchor['parent_id'])
             _ordinary_parent(parent)
             old_ids = {part.id for part in state.doc.root.walk()}
@@ -737,8 +757,9 @@ def _apply_command(state: EditorState, command: dict) -> EditorState:
         if spans and result.valid:
             rows = {}
             def visit(row):
-                if row["span"]:
-                    rows[tuple(row["span"])] = row
+                owned = row['full_span'] if full_edit else row['span']
+                if owned:
+                    rows[tuple(owned)] = row
                 for child in row["children"]:
                     visit(child)
             visit(projection(result)["tree"])
@@ -760,7 +781,7 @@ def _apply_command(state: EditorState, command: dict) -> EditorState:
             # or replacing the native input/caret with a structural UI command.
             span = completion['span']
             def completed_row(row):
-                if row['span'] == span and (row['kind'] != 'group' or row['form'] == 'paren' or row['meta'].get('presentation') == 'prompt'):
+                if (row['full_span'] if full_edit else row['span']) == span and (row['kind'] != 'group' or row['form'] == 'paren' or row['meta'].get('presentation') == 'prompt'):
                     return row
                 return next((found for child in row['children'] if (found := completed_row(child))), None)
             row = completed_row(projection(result)['tree'])
@@ -769,7 +790,7 @@ def _apply_command(state: EditorState, command: dict) -> EditorState:
                 snapshot = DocNode.from_json(completion['snapshot']); snapshot.enabled = True
                 if render(snapshot) == render(node):
                     part = _clone_ids(result.doc, snapshot)
-                    part.id, part.sep = node.id, node.sep
+                    part.id, part.sep, part.enabled = node.id, node.sep, node.enabled
                     if node.meta.get('presentation') == 'prompt': part.meta['presentation'] = 'prompt'
                     parent = _parents(result.doc)[node.id]
                     parent.children[parent.children.index(node)] = part

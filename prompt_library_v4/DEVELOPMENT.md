@@ -4,6 +4,16 @@
 
 ## 文档入口与优先级
 
+### 2026-11-16：Blocks 关闭 prompt 作为普通可编辑文本
+
+- 用户明确关闭项只保留灰色 / 删除线，可以直接编辑、在前后输入，并与启用项一起复制、剪切、删除、粘贴替换。旧 `data-parked` 装饰把关闭项排除在值 / 光标映射外，两侧共享一个 offset；`caretPastParked` 会主动移动落点，重建分隔符还会隐藏关闭项自己的换行。现在这些特殊处理及 `parkedRunLayout` 已删除；浏览器仍原生处理 Enter / Backspace / Delete、选区和剪贴板。
+- `model.projection` 新增只读 `full_span` / `full_ast`，`tree.source` 是既有完整 Document 投影。`editingTree` / RunSession 用完整投影编辑，Source / 编译仍使用 enabled 投影；全关闭段和关闭祖先内的正文也可编辑。`runStart` 保留原生剪切 / 删除后留在 lead 的空行与标点，略过卡片的单条生成布局换行。长段落 compact 路径仅用于全部启用项，关闭项保留普通可编辑样式 span。
+- `block_text.replace_full_text` 由 V4 的 `ReplaceText(include_disabled=True, parent_id=...)` 调用，校验父正文边界，用字符贡献匹配稳定 ID / metadata / enabled。完整未改文字优先，避免在 `beta` 前输入 `before, ` 时把开关借给相同前缀。拆分关闭项保留关闭状态，删除选中的关闭项不会被 Source reconcile 重新插回。先剥离未变首尾，再仅在变化中段使用 SequenceMatcher；600 个合成 prompt 的单次 helper 编辑约 56ms（本机一次观察，非端到端保证），避免对整段重复文本做二次方匹配。共享语言实现未改。
+- 原生输入仍只在 blur / flush 提交一次。Node widget 的临时 `doc.block_edit` 保存完整待提交文本及 run 身份，`text` 保持 enabled 投影；V4 `EditorState.create` 在重新打开 / 执行时应用有效草稿，不能把关闭文字作为普通 Source 保存而意外启用。未完成的关闭项草稿保留于 NodeSessions，重新打开恢复原生字段并可修复；执行明确报语法错误。Undo/Redo 清除旧 pending，原文恢复后也清除不再需要的草稿。Library 完成编辑仍经原有自动保存 / version guard，不新增 writer 或迁移。
+- 右键菜单 / Source selection / Find 的显示定位区分完整正文与 enabled 源码偏移；整项混合包组沿用 WrapSelection 保留开关和身份。Library 路径补全和 prompt provenance 同步使用完整坐标，不能将 full offsets 直接用于 enabled Source。Find 保持既有 enabled Source 搜索范围，本次不扩展搜索语义。
+- 验证：新增 disabled-edit Python **19 项**，与 t70 合计 **178 passed**；真实 Python 的 PromptText Node **17 passed / 1 failed**，唯一失败仍为已记录 Region 编译 ndarray 无法 JSON 序列化。TextInput Node **16 passed / 2 个旧夹具失败**（beforeinput / paste 旧假设；HEAD 临时基线也失败），未修改产品迎合旧桩。新独立 Chrome + 临时 LoRA fixture **34 checks / errors=[]**，覆盖实际前后鼠标落点、直接编辑、混合剪贴板/删除、开关/编译排除、键盘与菜单、Undo/Redo、未完成草稿恢复/修复和整项包组；原布局 **89**、Find **28** 回归通过。Find 首次与其他浏览器并发运行时脚本焦点不在 textarea，独立运行通过，未据此改产品。另一次重复检查的交互断言全部通过，但末尾 errors 断言捕获 Monaco Worker importScripts 加载本地 workerMain.js 的 NetworkError；独立成功轮与截图 errors=[]，未改产品掩盖网络加载失败。不是正式 ComfyUI workflow / 模型采样验收。
+- **需重启 ComfyUI 并 Ctrl+F5**，加载新增后端投影和完整正文命令。未修改个人 Library / workflow、未操作正式服务或持久 8190，无 commit/push。
+
 ### 2026-11-03：累计改动与文档同步发布
 
 - 本次范围为当前 XYZNodes 仓库：Library Block 完成编辑自动保存（含 Undo/Redo、版本冲突保护）、subblock Public/Private、默认折叠及手动展开持久化、可排序目录树选择、恢复 LoRA 视频预览、Settings Pool 失效刷新，以及下列 Blocks 拖拽／查找／关闭布局修复。中英文根 README、V4 与 Gallery 手册同步；旧记录中的“无 commit/push”仅描述当时状态。
@@ -547,7 +557,7 @@ Content/Pool 分离是最终方案，早期合并单区设计作废：
 ### 2026-10-10：Blocks 逗号、回车与空行删除
 
 - 正文使用浏览器 `contenteditable="plaintext-only"`。不要重新加入 Enter / Backspace / Delete 的 `beforeinput` 拦截、人工选区回设或 input 后的 DOM 占位修补；这些逻辑在逗号分隔处与带样式的粘贴正文中会干扰浏览器的光标归属。曾经的 136 / 198 项检查漏掉了逗号后、分隔空格后与空行删除，不能作为该问题已解决的证据。
-- 空拖放 marker 在聚焦和失焦时都不参与排版，否则非编辑 span 会将分隔符两侧变成两个浏览器编辑区域，产生额外换行。DropPreview 暂时恢复 marker 排版，结束时恢复编辑状态；关闭的 prompt 仍保留原位、排除在源码和光标映射外。
+- 空拖放 marker 在聚焦和失焦时都不参与排版，否则非编辑 span 会将分隔符两侧变成两个浏览器编辑区域，产生额外换行。DropPreview 暂时恢复 marker 排版，结束时恢复编辑状态；关闭的 prompt 保留原位，参与完整正文与光标映射；只有 enabled 源码和编译排除它们（2026-11-16 更新）。
 - Chromium 在最终空行后维护一个显示用换行；`text_input.js` 的值和偏移映射排除它，初始 render 用相同的纯文本终止符，不插入人工 BR。用户键入时只读取 DOM、排队更新 Document，不改变选区或 DOM。renderInlineEnd 只用于初次显示。
 - `runEnd` 保留尾部逗号和空白，只去掉闭括号的一条结构布局换行。TagAC 仅允许当前宿主消费 Enter，同 DOM 更换 RunSession 时丢弃旧候选。无效的 Pool 候选静默拒绝并放行 Enter，不再弹出“请在一条完整 prompt 上使用 池补全”。有效补全仍走 CompleteLibrary 与共享历史。
 - `plv4_separator_browser_check.cjs` 使用独立 Chrome + 真实后端，检查文字、逻辑偏移、红色 caret 截图及续写，覆盖 `1girl, 2girls` 逗号后 / 空格后、行中文字、用户截图形状、连续空行、重开后的单次 Backspace、向前 Delete、粘贴尾部换行、Undo / Redo 和三种容器 entry。`PLV4_REPRO_ONLY=1 PLV4_SCREENSHOT_REPRO=1 PLV4_PASTE_REPRO=1` 可跑截图和粘贴定向检查；真实 Comfy fixture 准备和启动使用相同 PLV4_FIXTURE_ROOT。仅使用 disposable fixture，不操作持久 8190 的 Library / workflow。

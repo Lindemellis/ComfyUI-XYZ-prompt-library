@@ -134,11 +134,12 @@ function fixture(text = 'cinematic illustration, fine details', rows) {
     ];
   }
   rows = rows.map(row => ({ kind: 'item', children: [], parent_id: 'root', enabled: true, effective: true, ...row }));
-  const root = { id: 'root', kind: 'group', form: 'root', children: rows };
+  const root = { id: 'root', kind: 'group', form: 'root', children: rows, source: text };
+  const editMap = new Map([['root', root], ...rows.map(row => [row.id, {...row,effective:true}])]);
   const session = { text, projection: { tree: root }, state: { selection: { node_id: 'a' } } };
   const view = Object.create(BlockView.prototype);
   const commands = [];
-  Object.assign(view, { context: { session }, map: new Map([['root', root], ...rows.map(row => [row.id, row])]), host: { run: action => action(), locate() {}, flushEditor: async () => {}, command: async command => commands.push(command) } });
+  Object.assign(view, { context: { session }, editMap, map: new Map([['root', root], ...rows.map(row => [row.id, row])]), host: { run: action => action(), locate() {}, flushEditor: async () => {}, command: async command => commands.push(command) } });
   const run = view.textRun(rows, 0); view.container = run;
   return { view, run, rows, session, commands };
 }
@@ -196,15 +197,23 @@ test('native input/focus from prompt decoration is routed to the whole run', () 
   assert.deepEqual(events, [run, run, run]);
 });
 
-test('parked prompts retain their position but cannot enter the editable document value', () => {
+test('disabled prompts are styled editable text with distinct caret offsets on both sides', () => {
   for (const place of ['leading', 'middle', 'trailing']) {
-    const a = { id: 'a', source: 'a', span: [0, 1] }, b = { id: 'b', source: 'b', span: [3, 4] };
-    const parked = { id: 'off', source: 'parked', span: null, enabled: false, effective: false };
-    const rows = place === 'leading' ? [parked, a, b] : place === 'middle' ? [a, parked, b] : [a, b, parked];
-    const { run } = fixture('a, b', rows);
-    assert.equal(helpers.inlineText(run), 'a, b');
-    assert.equal(run.textContent, { leading: 'parked, a, b', middle: 'a, parked, b', trailing: 'a, b, parked' }[place]);
-    const field = run.querySelectorAll('[data-parked]')[0]; assert.equal(field.contentEditable, 'false');
+    const a = { id: 'a', source: 'a' }, b = { id: 'b', source: 'b' };
+    const off = { id: 'off', source: 'disabled', enabled: false, effective: false };
+    const rows = place === 'leading' ? [off, a, b] : place === 'middle' ? [a, off, b] : [a, b, off];
+    const text = rows.map(row => row.source).join(', ');
+    let at = 0;
+    for (const row of rows) { row.span = [at, at + row.source.length]; at += row.source.length + 2; }
+    const { run } = fixture(text, rows);
+    assert.equal(helpers.inlineText(run), text);
+    const span = run.querySelectorAll('[data-prompt-id]').find(node => node.dataset.promptId === 'off');
+    assert.equal(span.contentEditable, 'inherit');
+    assert.ok(span.classList.contains('off'));
+    for (let offset = 0; offset <= text.length; offset++) {
+      const [node, index] = helpers.inlinePoint(run, offset);
+      assert.equal(helpers.inlineOffset(run, node, index), offset);
+    }
   }
 });
 
@@ -284,11 +293,11 @@ test('paste inserts plain text through the shared native input rather than neste
   assert.equal(prevented, true); assert.deepEqual(inserted, ['insertText', false, 'new, prompts']);
 });
 
-test('autocomplete reads the whole shared input and uses source offsets across parked decoration', async () => {
-  const { run } = fixture('a, b', [
+test('autocomplete reads disabled text and maps the caret through the full native value', async () => {
+  const { run } = fixture('a, disabled, b', [
     { id: 'a', source: 'a', span: [0, 1] },
-    { id: 'off', source: 'parked', span: null, effective: false, enabled: false },
-    { id: 'b', source: 'b', span: [3, 4] },
+    { id: 'off', source: 'disabled', span: [3, 11], effective: false, enabled: false },
+    { id: 'b', source: 'b', span: [13, 14] },
   ]);
   let attached;
   globalThis.autocompleteEnvironment = { xyzTagAC: { attach(field, options) { attached = { field, ...options }; } } };
@@ -299,8 +308,8 @@ test('autocomplete reads the whole shared input and uses source offsets across p
   const text = run.querySelectorAll('[data-prompt-id]').at(-1).childNodes[0];
   selection = { rangeCount: 1, getRangeAt: () => ({ startContainer: text, startOffset: 0, endContainer: text, endOffset: 1 }) };
   assert.equal(attached.field, run); assert.equal(attached.related, true);
-  assert.equal(attached.adapter.getValue(), 'a, b');
-  assert.equal(attached.adapter.getCaret(), 3); assert.equal(attached.adapter.getSelEnd(), 4);
+  assert.equal(attached.adapter.getValue(), 'a, disabled, b');
+  assert.equal(attached.adapter.getCaret(), 13); assert.equal(attached.adapter.getSelEnd(), 14);
   selection = { isCollapsed: true };
 });
 

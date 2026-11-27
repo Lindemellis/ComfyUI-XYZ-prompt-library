@@ -1,21 +1,20 @@
-// Native editable runs contain prompt decoration and parked (disabled) items.
-// Value and caret offsets use the same visible source, including commas/spaces.
+// Enabled and disabled prompts share native value, selection and caret offsets.
+// Only editor decorations are excluded from the editable text.
 function pieces(root, nativeTerminator = true) {
-  const result = []; let text = '', parked = false;
+  const result = []; let text = '';
   const append = (value, start, end) => {
     if (!value) return;
-    result.push({ text: value, offset: text.length, start, end, afterParked: parked }); text += value; parked = false;
+    result.push({ text: value, offset: text.length, start, end }); text += value;
   };
   const visit = node => {
     if (node.nodeType === 3) { append(node.data, [node, 0], [node, node.data.length]); return; }
-    if (node.matches?.('[data-parked],[data-editor-decoration]')) return;
+    if (node.matches?.('[data-editor-decoration]')) return;
     if (node.nodeName === 'BR') {
       const parent = node.parentNode, index = [...parent.childNodes].indexOf(node);
       append('\n', [parent, index], [parent, index + 1]); return;
     }
     let previousBlock = false;
     for (const [index, child] of [...node.childNodes].entries()) {
-      if (child.matches?.('[data-parked]')) { parked = true; continue; }
       if (child.matches?.('[data-editor-decoration]')) continue;
       const block = ['DIV', 'P'].includes(child.nodeName);
       if ((block || previousBlock) && text && !text.endsWith('\n')) append('\n', [node, index], [child, 0]);
@@ -52,11 +51,9 @@ export function inlinePoint(field, offset) {
   for (const [index, part] of value.pieces.entries()) {
     if (offset <= part.offset + part.text.length) {
       if (offset === part.offset + part.text.length) {
-        // A disabled item has no value, so both of its sides share one offset.
-        // The document re-inserts it before text typed there: place the caret
-        // after it, or input appears before it and jumps behind it on redraw.
+        // At a line break, the next native piece owns the following line.
         const next = value.pieces[index + 1];
-        if (next && (part.text.endsWith('\n') || next.afterParked)) return next.start;
+        if (next && part.text.endsWith('\n')) return next.start;
       }
       if (part.start[0].nodeType === 3) return [part.start[0], Math.max(0, offset - part.offset)];
       return offset <= part.offset ? part.start : part.end;

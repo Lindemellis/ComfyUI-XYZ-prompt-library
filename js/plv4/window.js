@@ -4,7 +4,7 @@ import { bindPromptEditor } from './prompt_editor_binding.js';
 import { NodeSessions, NODE_TYPES, maskBindings } from './host_sessions.js';
 import { WindowShell, element, button, menu, report } from './ui.js';
 import { DetailsPane, indexTree, isBlock } from './details.js';
-import { BlockView } from './block_view.js';
+import { BlockView, editingTree, editSource, runStart } from './block_view.js';
 import { LibraryPanel } from './library_panel.js';
 import { FolderPage } from './folder_page.js';
 import { libraryRequest } from './asset_client.js';
@@ -463,12 +463,13 @@ export class PLv4Window {
     const copied = field && offsets ? inlineText(field).slice(...offsets) : '';
     await this.flushEditor(false);
     if (context !== this.context) throw new Error('编辑标签已切换');
-    const map = indexTree(context.session.projection.tree), run = await active?.ready;
+    const nativeTree = editingTree(context.session.projection.tree);
+    const map = indexTree(nativeTree), run = await active?.ready;
     let span;
     if (field && offsets) {
-      const rows = run?.owner && run.source === context.session.text ? map.get(run.owner)?.children.filter(n => n.span && n.span[0] >= run.contentStart && n.span[1] <= run.range[1]) || [] : field.dataset.runIds?.split(',').map(id => map.get(id)).filter(n => n?.span) || [];
-      const display = rows.length ? displayRun(rows, context.session.text, rows[0].span[0], rows.at(-1).span[1]) : null;
-      span = offsets.map(at => run && run.source === context.session.text ? run.sourceOffset(at) : display?.offsets[at]);
+      const rows = run?.owner && run.source === editSource(context.session) ? map.get(run.owner)?.children.filter(n => n.span && n.span[0] >= run.contentStart && n.span[1] <= run.range[1]) || [] : field.dataset.runIds?.split(',').map(id => map.get(id)).filter(n => n?.span) || [];
+      const display = rows.length ? displayRun(rows, editSource(context.session), runStart(rows, map.get(rows[0].parent_id), editSource(context.session)), rows.at(-1).span[1]) : null;
+      span = offsets.map(at => run && run.source === editSource(context.session) ? run.sourceOffset(at) : display?.offsets[at]);
       if (offsets[0] === offsets[1]) row = rows.find(n => n.span[0] <= span[0] && n.span[1] >= span[0]) || rows.find(n => n.span[0] >= span[0]) || rows.at(-1) || row;
     }
     if (!span) {
@@ -479,7 +480,15 @@ export class PLv4Window {
       }
     }
     if (span.some(at => at == null)) throw new Error('请先输入或选择 prompt');
-    return { context, span, row: row && map.get(row.id), bookmark, copied, offsets, field };
+    const full = !!(field && offsets && nativeTree?.full_span);
+    const enabledMap = indexTree(context.session.projection.tree);
+    const sourceSpan = full ? span.map(at => {
+      const leaf = [...map.values()].filter(n => n.form !== 'root' && n.span && n.span[0] <= at && n.span[1] >= at).at(-1);
+      const visible = leaf && enabledMap.get(leaf.id);
+      if (visible?.span) return Math.min(visible.span[1], visible.span[0] + at - leaf.span[0]);
+      return [...enabledMap.values()].filter(n => n.span && n.form !== 'root' && map.get(n.id)?.span[0] >= at).sort((a, b) => map.get(a.id).span[0] - map.get(b.id).span[0])[0]?.span[0] ?? context.session.text.length;
+    }) : span;
+    return { context, span, sourceSpan, full, row: row && map.get(row.id), bookmark, copied, offsets, field };
   }
   nativeInput(event, field) {
     if (this.applyingNativeEdit || event.defaultPrevented || !event.cancelable || event.isComposing || event.inputType !== 'insertText' || !event.data || field.contentEditable !== 'plaintext-only') return;
@@ -530,9 +539,14 @@ export class PLv4Window {
     const span = target.span[0] === target.span[1] ? target.row?.span : target.span;
     if (!span || span[0] === span[1]) throw new Error('请选择文字，或把光标放到 prompt 中');
     // Whole prompt selections preserve parked descendants and instance metadata.
-    const map = indexTree(this.context.session.projection.tree);
+    const map = indexTree(target.full ? editingTree(this.context.session.projection.tree) : this.context.session.projection.tree);
+    const parent = map.get(target.field?.dataset.runParent || target.field?.dataset.empty);
+    const selected = parent?.children.filter(row => row.span && row.span[0] < span[1] && row.span[1] > span[0]) || [];
+    if (selected.length && selected[0].span[0] === span[0] && selected.at(-1).span[1] === span[1]) {
+      return this.command({ type: 'WrapSelection', ids: selected.map(row => row.id) });
+    }
     const exact = [...map.values()].filter(n => n.form !== 'root' && n.span && n.span[0] === span[0] && n.span[1] === span[1]).find(n => n.id === target.row?.id) || null;
-    return this.command(exact ? { type: 'WrapSelection', ids: [exact.id] } : { type: 'CreateAsBlock', span });
+    return this.command(exact ? { type: 'WrapSelection', ids: [exact.id] } : { type: 'CreateAsBlock', span, ...(target.full ? { include_disabled: true, parent_id: target.field.dataset.runParent || target.field.dataset.empty } : {}) });
   }
   async runTextAction(id, target = null) {
     // Text-only actions edit the focused native draft too. They must not flush
@@ -553,7 +567,7 @@ export class PLv4Window {
     if (target.context !== this.context) return;
     if (id === 'plv3.createAsBlock' || id === 'plv4.wrapSelection') return this.createAsBlock(target);
     if (['plv3.findText', 'plv3.replaceText', 'actions.find', 'editor.action.startFindReplaceAction'].includes(id)) return this.openBlockFind(id === 'plv3.replaceText' || id === 'editor.action.startFindReplaceAction', target);
-    if (target.field && target.bookmark && !id.startsWith('plv3.') && !id.startsWith('plv4.')) {
+    if (target.field && target.bookmark && ((!id.startsWith('plv3.') && !id.startsWith('plv4.')) || ['plv3.weightUp', 'plv3.weightDown'].includes(id))) {
       this.nativeEditorInput ||= new NativeEditorInput(this.pane);
       if (this.nativeEditorInput.editor.getAction(id)) {
         this.blockView.restoreFocus(target.bookmark);
@@ -564,7 +578,7 @@ export class PLv4Window {
         return;
       }
     }
-    this.setTextSelection(target.span);
+    this.setTextSelection(target.sourceSpan || target.span);
     this.blockView.closeEditor();
     const action = this.pane.editor.getAction(id);
     if (action) await action.run(); else this.pane.editor.trigger('block-ui', id, null);
@@ -577,7 +591,7 @@ export class PLv4Window {
   }
   async textContextMenu(event, row) {
     const target = await this.textTarget(row);
-    this.setTextSelection(target.span);
+    this.setTextSelection(target.sourceSpan || target.span);
     const native = async id => {
       if (target.bookmark) this.blockView.restoreFocus(target.bookmark);
       if (id === 'undo' || id === 'redo') return this[id]();
@@ -600,7 +614,7 @@ export class PLv4Window {
   async openBlockFind(replace, target = null) {
     target ||= await this.textTarget();
     this.findBinding?.dispose(); this.findBinding = null;
-    this.setTextSelection(target.span); this.blockView.closeEditor();
+    this.setTextSelection(target.sourceSpan || target.span); this.blockView.closeEditor();
     if (!this.findHost) {
       this.findHost = element('div', 'monaco-editor plv4-find-host');
       this.shell.center.append(this.findHost);
@@ -636,9 +650,11 @@ export class PLv4Window {
     this.context.focus = null; this.blockView.render(this.context);
     const field = [...this.blocks.querySelectorAll('[data-run-input]')].find(n => n.dataset.runIds.split(',').includes(matched.id));
     if (!field) return;
-    const rows = field.dataset.runIds.split(',').map(id => map.get(id)).filter(n => n?.span);
-    const display = displayRun(rows, this.context.session.text, rows[0].span[0], rows.at(-1).span[1]);
-    const start = display.offsets.findIndex(at => at >= a), end = display.offsets.findIndex(at => at >= b);
+    const complete = indexTree(editingTree(this.context.session.projection.tree));
+    const rows = field.dataset.runIds.split(',').map(id => complete.get(id)).filter(n => n?.span);
+    const display = displayRun(rows, editSource(this.context.session), runStart(rows, complete.get(rows[0].parent_id), editSource(this.context.session)), rows.at(-1).span[1]);
+    const shift = complete.get(matched.id).span[0] - matched.span[0];
+    const start = display.offsets.findIndex(at => at >= a + shift), end = display.offsets.findIndex(at => at >= b + shift);
     const range = document.createRange(); range.setStart(...inlinePoint(field, start)); range.setEnd(...inlinePoint(field, end));
     highlightBlockFindMatch(range);
     field.scrollIntoView({ block: 'nearest' });

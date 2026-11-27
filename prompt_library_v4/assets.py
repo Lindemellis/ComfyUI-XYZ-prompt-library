@@ -8,8 +8,8 @@ import json
 import uuid
 import sqlite3
 from urllib.parse import quote
-from ._v3 import DocNode, Document, render
-from .model import CommandError, EditorState, full_document, projection, refresh_document, normalise_metadata
+from ._v3 import DocNode, Document, Group, render
+from .model import CommandError, EditorState, full_document, projection, refresh_document, normalise_metadata, strict_parse
 from .commands import apply_command, text_edit
 from .hierarchy import UNSET, asset_path, ancestors, placement_check, set_header, legacy_pools, pool_asset
 from .lora_triggers import trigger_groups
@@ -655,6 +655,21 @@ class AssetLibrary:
             if action=='expand':
                 snapshot=expand(conn,args['id']); validate_snapshot(snapshot)
                 return {'snapshot':snapshot,'source':snapshot['meta']['source'],'revision':revision}
+            if action == 'formats':
+                pool = args['pool']
+                pool_asset(conn, pool)
+                formats = set()
+                for record in conn.execute("SELECT data_json FROM assets WHERE kind='block'"):
+                    snapshot = json.loads(record['data_json'])['snapshot']
+                    if snapshot.get('meta', {}).get('pool') != pool:
+                        continue
+                    # A structural Group stores its settings in its open/close
+                    # slices. Parse its shell without reading descendant settings.
+                    source = snapshot['raw'] if snapshot.get('opaque', True) else snapshot['open'] + snapshot['close']
+                    for group in strict_parse(source).children:
+                        if isinstance(group, Group) and group.settings.format:
+                            formats.add(group.settings.format)
+                return {'revision': revision, 'formats': sorted(formats, key=lambda value: (value.casefold(), value))}
             if action in ('candidates','complete'):
                 all_classes = action == 'complete' and (args.get('all_classes') is True or args.get('all_folders') is True)
                 legacy = legacy_pools(conn)

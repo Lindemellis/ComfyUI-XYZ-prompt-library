@@ -111,6 +111,8 @@ Gallery detail offers **Source / Prompt / Plain** for each prompt, defaulting to
 
 The hidden document is saved with the workflow, including disabled items, names, pool bindings and Library sources. Disabling content keeps its position; enabling it restores it there. Ordinary prompts and rectangle fallbacks do not require your prompt Library database; picture references also need their files and registered directories. Invalid source drafts remain editable, but generation reports the syntax error.
 
+In Blocks, disabled prompts use grey text and a strikethrough and remain directly editable. Their surrounding newlines and mouse positions are preserved. Mixed enabled/disabled selections support copying, cutting, deleting and paste replacement together. Editing an existing disabled prompt keeps it disabled; Source and generation continue to exclude it.
+
 ## Blocks and settings
 
 Between consecutive subblocks and after the last subblock, text entries collapse to a thin seam. Hover to show **＋ 正文**, then click to open and focus the input. Leaving it empty collapses it; entered text belongs to the same parent block. User-entered blank lines remain, and empty blocks still show their input directly.

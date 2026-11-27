@@ -130,26 +130,6 @@ function runTail(source, next, layout) {
   return /[,\r\n]/.test(gap) ? gap : '';
 }
 
-// An off ancestor removes source spans, but does not change its children's own
-// switches. Reconstruct only their separators; parked siblings remain decoration
-// just as when the ancestor is on. Never write this display back to the document.
-export function parkedRunLayout(rows, parent, lead = '') {
-  const lastLive = rows.findLastIndex(row => row.enabled), gaps = new Map();
-  const live = rows.filter(row => row.enabled);
-  for (const [i, row] of live.entries()) {
-    if (i === live.length - 1) break;
-    let gap = row.sep || '';
-    const body = row.source.trimEnd(), following = live[i + 1].source.trimStart();
-    if (body.endsWith('.')) { if (!gap) gap = ' '; }
-    else if (!body.endsWith('}') && !/^[{\[]/.test(following) && !gap.includes(',')) gap = gap.trim() ? `${gap.trimEnd()}, ` : ', ';
-    gaps.set(row.id, separatorDisplay(gap, 0, gap.length).text);
-  }
-  const last = rows[lastLive], children = parent.children;
-  const next = last && children.slice(children.findIndex(row => row.id === last.id) + 1).find(row => row.enabled);
-  const tail = last ? runTail(last.sep || '', next, parent.form !== 'root' && /^\s*\n[ \t]+/.test(lead)) : '';
-  return { lastLive, gaps, tail };
-}
-
 // Balanced constructs, escaped punctuation and LoRA names must survive intact.
 function closeAt(text, start) {
   const stack = [], pairs = { '[': ']', '(': ')', '{': '}', '<': '>' };

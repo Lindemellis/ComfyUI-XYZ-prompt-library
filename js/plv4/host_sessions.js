@@ -41,7 +41,13 @@ export class NodeSessions {
   async open(node) {
     const originalDoc = widget(node, 'doc')?.value || '', originalText = widget(node, 'text')?.value || '';
     let doc = null; try { doc = JSON.parse(originalDoc || 'null'); } catch {}
-    const session = await DocumentSession.open({ text: originalText, doc }, { request: libraryDocumentRequest });
+    let session, blockDraft;
+    try { session = await DocumentSession.open({ text: originalText, doc }, { request: libraryDocumentRequest }); }
+    catch (error) {
+      if (!doc?.block_edit || error.code !== 'invalid_block_text') throw error;
+      blockDraft = doc.block_edit; delete doc.block_edit;
+      session = await DocumentSession.open({ text: originalText, doc }, { request: libraryDocumentRequest });
+    }
     if (!node.graph || !this.app.graph._nodes.includes(node)) { session.dispose(); throw new Error('节点已移除'); }
     // Graph restoration can populate widgets while the first open is in flight.
     if ((widget(node, 'doc')?.value || '') !== originalDoc || (widget(node, 'text')?.value || '') !== originalText) { session.dispose(); return this.open(node); }
@@ -50,9 +56,10 @@ export class NodeSessions {
     ensureOwner(session);
     await libraryDocumentRequest.observe(session);
     const context = { node, session, bindings: new Map(), folded: new Set(), focus: null, scroll: 0, syntaxState: null };
+    if (blockDraft) context.raw = { block_edit: blockDraft };
     context.maskBindings = maskBindings(session.projection.tree);
     context.unsubscribe = session.subscribe(({ reason }) => {
-      if (context.raw === session.text) context.raw = null;
+      if (['Undo', 'Redo', 'LoadDocument'].includes(reason) || context.raw === session.text || context.raw?.block_edit?.text === session.projection.tree?.source) context.raw = null;
       if (!['View', 'LocateDetails'].includes(reason)) this.persist(context);
       if (session.valid) {
         const signature = maskBindings(session.projection.tree), changed = signature !== context.maskBindings;
@@ -80,8 +87,10 @@ export class NodeSessions {
     // Save an in-flight draft synchronously: Run/save cannot execute an old tree
     // during the round trip which reconciles the newest keystroke.
     if (raw != null) context.raw = raw;
-    const current = context.raw ?? session.text;
+    const blockEdit = context.raw?.block_edit;
+    const current = blockEdit ? session.text : context.raw ?? session.text;
     const doc = copy(session.state.doc); doc.root.meta ??= {}; doc.root.meta.compiler = 'plv4';
+    if (blockEdit) doc.block_edit = copy(blockEdit);
     if (current !== session.text) doc.draft = current;
     this.writing.add(node);
     try {

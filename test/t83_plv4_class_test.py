@@ -56,6 +56,31 @@ def test_artist_storage_and_class_binding_are_independent(library):
     assert {n['id'] for n in candidates(library,azure)['children']} == {saved['id'],nested['id']}
 
 
+def test_format_suggestions_read_saved_roots_bound_to_the_exact_class(library):
+    artist = create(library, 'class', 'artist')['id']
+    copyright = create(library, 'class', 'copyright', artist)['id']
+    storage = create(library, 'folder', 'Anima')['id']
+    artist_format = '{ a }.set{format: "@$p artist:$p"}'
+    copyright_format = '{ c }.set{format: "copyrights:$p"}'
+    first = create(library, 'block', 'Artist', storage, snapshot=snapshot(artist_format, artist))
+    duplicate = snapshot(artist_format, artist)
+    duplicate['enabled'] = False
+    create(library, 'block', 'Duplicate', snapshot=duplicate)
+    create(library, 'block', 'Copyright', storage, snapshot=snapshot(copyright_format, copyright))
+    create(library, 'block', 'Unbound', snapshot=snapshot(copyright_format))
+    nested = snapshot('{ { a }.set{format: "nested:$p"} }', artist)
+    nested['children'][0]['meta'] = {'pool': artist, 'name': 'Nested', 'library_visibility': 'public'}
+    create(library, 'block', 'Parent', snapshot=nested)
+    assert library.read('formats', pool=artist)['formats'] == ['@$p artist:$p']
+    assert library.read('formats', pool=copyright)['formats'] == ['copyrights:$p']
+
+    updated = snapshot('{ a }.set{format: "by $p"}', artist)
+    saved = create(library, 'block', first['name'], storage, id=first['id'], version=first['version'], snapshot=updated)
+    assert library.read('formats', pool=artist)['formats'] == ['@$p artist:$p', 'by $p']
+    library.mutate({'action': 'delete', 'id': saved['id'], 'version': saved['version']})
+    assert library.read('formats', pool=artist)['formats'] == ['@$p artist:$p']
+
+
 @pytest.mark.parametrize('child,parent', [('tag','folder'),('folder','class'),('block','class'),('document','class')])
 def test_invalid_storage_placement_rolls_back(library, child, parent):
     destination = create(library,parent,'Destination')

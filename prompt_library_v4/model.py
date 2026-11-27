@@ -182,6 +182,11 @@ class EditorState:
         if scope not in ("document", "block"):
             raise CommandError("invalid_scope", "unknown editing scope")
         state = cls(normalise_newlines(Document.from_json(doc)) if doc else from_text("", recover=False), scope=scope)
+        if doc and doc.get('block_edit'):
+            from .block_text import replace_full_text
+            pending = doc['block_edit']
+            replace_full_text(state, pending['text'], pending['parent_id'])
+            return state
         # With a supplied snapshot the document wins unless text was explicitly supplied.
         state.replace_text(state.text if text is None else text)
         return state
@@ -307,7 +312,7 @@ def projection(state: EditorState) -> dict:
                     ast=js_ast(ast_json(recovered), text), tree=None, diagnostics=diags)
     # One memo: every row's `source` below is a subtree of this same render.
     sources = {}
-    _, complete = full_index(state.doc, sources)
+    full_source, complete = full_index(state.doc, sources)
     visible = {}
     pair_tree(state.doc.root, recovered, visible, visible=True)
 
@@ -335,6 +340,18 @@ def projection(state: EditorState) -> dict:
                    enabled=node.enabled, effective=effective, span=span,
                    meta=deepcopy(node.meta), source=render_all(node, sources), sep=node.sep,
                    settings=info.get("settings"), implicit=info.get("implicit", False))
+        full_start = ast.pos
+        if isinstance(ast, Group):
+            for head in (ast.spans.region_decl,
+                         ast.spans.fields.get('schedule', {}).get('value') if ast.spans.schedule_form == 'block' else None,
+                         ast.spans.fields.get('avg_weight', {}).get('value') if ast.spans.avg_form == 'block' else None):
+                if head:
+                    full_start = min(full_start, head[0])
+        out['full_span'] = [js_offset(full_source, full_start), js_offset(full_source, ast.end)]
+        full_ast = copy(ast)
+        if isinstance(full_ast, Group):
+            full_ast.children = []
+        out['full_ast'] = js_ast(ast_json(full_ast), full_source)
         if moss or mode_disabled: out['mode_disabled'] = mode_disabled
         for key in ('block_type', 'moss_type', 'moss_config'):
             if key in info: out[key] = info[key]

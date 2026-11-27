@@ -101,6 +101,10 @@ body.dragging .floating-shell .boundary.inline{width:3px;min-width:4px;height:17
 .floating-shell .inspector .setting-row{min-height:30px;gap:4px}
 .floating-shell .inspector input:not([type="checkbox"]):not([type="range"]),.floating-shell .inspector select{padding:3px 4px;font-size:14px;height:28px}
 .floating-shell .inspector .format-input{width:125px;margin:0}
+.detail-format-field{position:relative}
+.detail-format-options{position:absolute;z-index:2;top:100%;left:0;right:0;max-height:160px;overflow:auto;overscroll-behavior:contain;padding:3px;background:var(--panel);border:1px solid var(--line);border-radius:5px;box-shadow:0 6px 18px #0008}
+.detail-format-option{padding:5px 6px;color:var(--text);font:12px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;cursor:pointer}
+.detail-format-option:hover,.detail-format-option[aria-selected=true]{background:#93d9c120;color:var(--accent)}
 .floating-shell .inspector .item-row{margin-bottom:2px;gap:3px;grid-template-columns:23px minmax(0,1fr) 20px 20px}
 .floating-shell .inspector .prompt-extra{padding:2px 0 7px 26px}
 .floating-shell .inspector .prompt-setting{margin:3px 0;padding:5px 0;border-bottom:1px solid var(--line)}

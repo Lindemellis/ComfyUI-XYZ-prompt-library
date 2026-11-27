@@ -76,5 +76,6 @@ window.xyzPLv4ExpandReference = async (pane, asset) => {
   // TextRun sessions use offsets relative to their parent document.
   const parent = session.parent || session, base = session.parent ? session.range[0] : 0;
   const span = session.sourceOffset ? [session.sourceOffset(start), session.sourceOffset(end)] : [start + base, end + base];
-  await parent.dispatch({ type: 'ExpandLibraryReference', span, path: asset.path, snapshot: source.snapshot, source: source.source }, revision);
+  await parent.dispatch({ type: 'ExpandLibraryReference', span, path: asset.path, snapshot: source.snapshot, source: source.source,
+    ...(session.full ? { include_disabled: true, parent_id: session.owner } : {}) }, revision);
 };

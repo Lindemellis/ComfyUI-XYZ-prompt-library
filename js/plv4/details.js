@@ -15,6 +15,7 @@ export function indexTree(tree) { const map = new Map(); const visit = n => { if
 export const nameOf = row => row.meta?.name || row.ast?.header || ({ schedule: 'Schedule', region: 'Region', avg: 'AVG', avg_entry: 'AVG entry', schedule_entry: 'Schedule', region_entry: 'Region' }[row.form]) || '';
 const textOf = node => node.source ?? (node.kind !== 'group' || node.opaque ? node.raw || '' : (node.open || '') + (node.lead || '') + (node.children || []).map(child => textOf(child) + (child.sep || '')).join('') + (node.close || ''));
 const peerCandidate = (owner, candidate) => !!owner.meta?.pool && candidate.kind === 'block' && candidate.snapshot?.meta?.pool === owner.meta.pool && !candidate.snapshot?.meta?.lora;
+let nextFormatListId = 0;
 
 export function promptKey(node) {
   while (node.kind === 'group' && node.children?.length === 1 && (node.form === 'paren' || node.meta?.presentation === 'prompt') && !node.settings?.region) node = node.children[0];
@@ -112,9 +113,7 @@ export class DetailsPane {
           : this.field('Weight', this.weightControl(row.settings?.weight ?? 1, value => this.setting(row, 'weight', value))));
       page.append(common);
       if (!['schedule', 'region', 'avg', 'avg_entry', 'moss'].includes(row.form) && row.settings?.type !== 'text') {
-        const field = this.field('Format', input(row.settings?.format || '', value => this.setting(row, 'format', value || null), { title: '对直接子项套用格式，subblock 作为整体；$p 为该项内容' }));
-        field.querySelector('input').classList.add('format-input');
-        common.append(this.field('Shuffle', check(!!row.settings?.shuffle, value => this.setting(row, 'shuffle', value))), field);
+        common.append(this.field('Shuffle', check(!!row.settings?.shuffle, value => this.setting(row, 'shuffle', value))), this.formatField(row));
         const random = this.section('RANDOM');
         random.append(this.randomSelect(row), this.dropout(row)); page.append(random);
       }
@@ -382,6 +381,92 @@ export class DetailsPane {
       if (count) this.commandsPending.set(session, count); else this.commandsPending.delete(session);
       if (!count && this.host.context?.session === session && !this.host.shell?.details.hidden) this.render(session, { keepOwner: session.selectionEpoch === selectionEpoch });
     }
+  }
+  formatField(row) {
+    let committed = row.settings?.format || '';
+    const field = input(committed, async value => {
+      if (value === committed) return;
+      const previous = committed;
+      committed = value;
+      try { await this.setting(row, 'format', value || null); }
+      catch (error) { if (committed === value) committed = previous; throw error; }
+    }, { title: '对直接子项套用格式，subblock 作为整体；$p 为该项内容' });
+    field.setAttribute('aria-label', 'Format');
+    field.classList.add('format-input');
+    const line = this.field('Format', field), pool = row.meta?.pool;
+    if (!pool) return line;
+
+    line.classList.add('detail-format-field');
+    const list = element('div', 'detail-format-options');
+    list.id = `plv4-formats-${++nextFormatListId}`;
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'Class Format 建议');
+    field.setAttribute('role', 'combobox');
+    field.setAttribute('aria-controls', list.id);
+    field.setAttribute('aria-autocomplete', 'list');
+    field.autocomplete = 'off';
+    line.append(list);
+
+    let request = null, formats = [], query = '', active = -1;
+    const show = visible => {
+      list.hidden = !visible;
+      field.setAttribute('aria-expanded', String(visible));
+      field.removeAttribute('aria-activedescendant');
+      active = -1;
+    };
+    const close = () => { request = null; formats = []; show(false); };
+    const choose = value => {
+      field.value = value;
+      close();
+      field.onchange();
+      field.blur();
+    };
+    const paint = () => {
+      const options = formats.filter(value => value.toLowerCase().includes(query)).map((value, index) => {
+        const option = element('div', 'detail-format-option', value);
+        option.id = `${list.id}-${index}`;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', 'false');
+        option.onmousedown = event => event.preventDefault();
+        option.onclick = () => choose(value);
+        return option;
+      });
+      list.replaceChildren(...options);
+      show(!!options.length);
+    };
+    const open = () => {
+      if (request) return;
+      query = '';
+      const pending = request = libraryRequest('formats', { pool });
+      pending.then(data => {
+        if (request !== pending || !field.isConnected || document.activeElement !== field) return;
+        formats = data.formats;
+        paint();
+      }).catch(() => { if (request === pending) close(); });
+    };
+    field.onfocus = field.onclick = open;
+    field.onblur = close;
+    field.oninput = () => { open(); query = field.value.trim().toLowerCase(); paint(); };
+    field.onkeydown = event => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape' && request) close();
+      else if (event.key === 'Enter' && active >= 0) choose(list.children[active].textContent);
+      else if (['ArrowDown', 'ArrowUp'].includes(event.key) && !list.hidden) {
+        list.children[active]?.setAttribute('aria-selected', 'false');
+        const last = list.children.length - 1;
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        if (active < 0) active = step === 1 ? 0 : last;
+        else active = Math.max(0, Math.min(last, active + step));
+        const selected = list.children[active];
+        selected.setAttribute('aria-selected', 'true');
+        field.setAttribute('aria-activedescendant', selected.id);
+        selected.scrollIntoView({ block: 'nearest' });
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    show(false);
+    return line;
   }
   randomSelect(row) {
     const value = row.settings?.random_select;

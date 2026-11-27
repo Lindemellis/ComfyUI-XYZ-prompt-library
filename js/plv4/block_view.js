@@ -4,29 +4,53 @@ import { blockFrame, blockLibraryPath } from './design_adapter.js';
 import { attachInlineAutocomplete } from './inline_input.js';
 import { blockPlacement, nearestBlockBoundary, dropLocation, DropPreview, isEntry, isContainer, canInsertContainer, canDropBlock } from './drop_preview.js';
 import { inlineText, inlineOffset, inlinePoint, renderInlineEnd } from './text_input.js';
-import { promptDisplay, displayRun, scheduleSource, separatorDisplay, normalizePromptInput, runEnd, parkedRunLayout } from './prompt_text.js';
+import { promptDisplay, displayRun, scheduleSource, separatorDisplay, normalizePromptInput, runEnd } from './prompt_text.js';
 import { draftCompletions } from './text_draft.js';
 import { insertForms, plainAllowed, FORM_LABELS, isMoss } from './output_mode.js';
 import { publicationStates } from './block_publication.js';
+
+// Blocks edit the complete Document; Source remains its enabled projection.
+const editingTrees = new WeakMap();
+export function editingTree(tree) {
+  if (!tree || !tree.full_span) return tree;
+  if (!editingTrees.has(tree)) {
+    const visit = row => ({ ...row, span: row.full_span, ast: row.full_ast,
+      effective: true, children: row.children.map(visit) });
+    editingTrees.set(tree, visit(tree));
+  }
+  return editingTrees.get(tree);
+}
+export const editSource = session => session.projection.tree?.source ?? session.text;
+const hasOffText = tree => tree && (!tree.enabled || tree.children.some(hasOffText));
+export function runStart(rows, parent, source) {
+  const first = rows[0], content = parent?.ast?.spans?.content;
+  if (!content || parent.children[0]?.id !== first?.id) return first?.span[0];
+  let lead = source.slice(content[0], first.span[0]);
+  // Omit the card's generated opening layout line, retain user blank lines
+  // and unfinished punctuation left by native cut/delete.
+  lead = lead.replace(/^[ \t]*\r?\n(?:\t| {2})[ \t]*/, '').replace(/^[ \t]+/, '');
+  return first.span[0] - lead.length;
+}
 
 // A focused TextRun is only a view into the parent session. Its IDs and history
 // still belong to that document; this adapter never creates an AST container.
 class RunSession {
   constructor(parent, ids, host, insertion = null, input = null) {
     this.parent = parent; this.ids = ids; this.host = host; this.input = input;
+    this.full = !!parent.projection.tree?.full_span && !!hasOffText(parent.projection.tree);
     const rows = this.rows().filter(n => n.span);
     if (!rows.length && !insertion) throw new Error('请先启用该文本段');
-    const owner = indexTree(parent.projection.tree).get(rows[0]?.parent_id);
-    this.range = insertion ? [insertion.at, insertion.at] : [rows[0].span[0], runEnd(rows, owner, parent.text)];
+    const owner = indexTree(editingTree(parent.projection.tree)).get(rows[0]?.parent_id);
+    this.range = insertion ? [insertion.at, insertion.at] : [runStart(rows, owner, editSource(parent)), runEnd(rows, owner, editSource(parent))];
     this.prefix = insertion?.prefix || ''; this.activePrefix = '';
     this.suffix = insertion?.suffix || ''; this.activeSuffix = ''; this.insertAnchor = insertion?.anchor;
-    this.source = parent.text; this.editing = false;
+    this.source = editSource(parent); this.editing = false;
     this.owner = rows[0]?.parent_id || insertion?.owner;
-    const map = indexTree(parent.projection.tree);
+    const map = indexTree(editingTree(parent.projection.tree));
     this.canInsertRegion = canInsertContainer(map.get(this.owner), 'region', map);
-    this.display = displayRun(rows, parent.text, this.contentStart, this.range[1]);
+    this.display = displayRun(rows, this.source, this.contentStart, this.range[1]);
   }
-  rows() { const map = indexTree(this.parent.projection.tree); return this.ids.map(id => map.get(id)).filter(Boolean); }
+  rows() { const map = indexTree(editingTree(this.parent.projection.tree)); return this.ids.map(id => map.get(id)).filter(Boolean); }
   get text() {
     return this.display.text;
   }
@@ -34,6 +58,7 @@ class RunSession {
   get contentStart() { return this.range[0] + this.activePrefix.length; }
   suffixFor(text) { return text && this.suffix ? (/[.,]\s*$/.test(text) ? ' ' : this.suffix) : ''; }
   replacement(text) { const insert = (text ? this.prefix : '') + text + this.suffixFor(text); return this.source.slice(0, this.range[0]) + insert + this.source.slice(this.range[1]); }
+  draft(text) { const source = this.replacement(scheduleSource(text, this.display.originals, this.display).source); return this.full ? { block_edit: { text: source, parent_id: this.owner, run_ids: this.ids, display: text } } : source; }
   get revision() { return this.parent.revision; }
   get state() { return this.parent.state; }
   get projection() { return { diagnostics: this.parent.projection.diagnostics.filter(d => d.pos >= this.range[0] && d.pos <= this.range[1]).map(d => ({ ...d, pos: d.pos - this.range[0] })) }; }
@@ -53,21 +78,21 @@ class RunSession {
   replaceText(text, { deferPool = false, onDraft = () => {}, completion = null } = {}) {
     return this.parent._enqueue(async () => {
       if (this.disposed) return false;
-      if (this.parent.text !== this.source) throw new Error('文档已变化，请重新打开文本段');
+      if (editSource(this.parent) !== this.source) throw new Error('文档已变化，请重新打开文本段');
       const decoded = scheduleSource(text, this.display.originals, this.display);
       const source = this.replacement(decoded.source);
-      onDraft(source);
+      onDraft(this.draft(text));
       this.editing = true;
       try {
         // Raw typing may split items or introduce braces. Reconcile the complete
         // document through the same command as syntax typing, keeping parked IDs.
         const start = this.range[0] + (text ? this.prefix.length : 0);
         const completions = completion ? (Array.isArray(completion) ? completion : [completion]).map(value => ({ ...value, span: value.span.map(at => decoded.offsets[at] + start) })) : [];
-        const result = await this.parent._apply({ type: 'ReplaceText', text: source, prompt_spans: decoded.promptSpans.map(span => span.map(at => at + start)), revision: this.parent.revision, ...(completions.length ? { completion: completions } : {}), ...(this.insertAnchor ? { insert_anchor: this.insertAnchor } : {}), ...(deferPool ? { defer_pool: true } : {}) });
+        const result = await this.parent._apply({ type: 'ReplaceText', text: source, ...(this.full ? { include_disabled: true, parent_id: this.owner } : {}), prompt_spans: decoded.promptSpans.map(span => span.map(at => at + start)), revision: this.parent.revision, ...(completions.length ? { completion: completions } : {}), ...(this.insertAnchor ? { insert_anchor: this.insertAnchor } : {}), ...(deferPool ? { defer_pool: true } : {}) });
         this.activePrefix = text ? this.prefix : '';
         this.activeSuffix = this.suffixFor(decoded.source);
-        this.range[1] = this.contentStart + decoded.source.length + this.activeSuffix.length; this.source = this.parent.text;
-        const owner = indexTree(this.parent.projection.tree).get(this.owner);
+        this.range[1] = this.contentStart + decoded.source.length + this.activeSuffix.length; this.source = editSource(this.parent);
+        const owner = indexTree(editingTree(this.parent.projection.tree)).get(this.owner);
         if (owner && this.insertAnchor?.run_ids) this.insertAnchor.run_ids = owner.children.filter(row => this.insertAnchor.run_ids.includes(row.id) || (row.span && row.span[0] >= this.contentStart && row.span[1] <= this.range[1] - this.activeSuffix.length)).map(row => row.id);
         const current = owner ? displayRun(owner.children, this.source, this.contentStart, this.range[1] - this.activeSuffix.length) : this.display;
         this.display = { text, offsets: decoded.offsets.map(at => at + this.contentStart), originals: current.originals,
@@ -77,7 +102,7 @@ class RunSession {
     });
   }
   subscribe(listener) { return this.parent.subscribe(event => {
-    if (!this.editing && this.parent.text !== this.source) {
+    if (!this.editing && editSource(this.parent) !== this.source) {
       const view = this.host.blockView;
       const bookmark = view.captureFocus();
       view.closeEditor(); view.render(this.host.context);
@@ -101,14 +126,6 @@ export class BlockView {
     XYZPLv4Design.bindInlineInput(container, { capture: target => this.beginInline(target), input: (target, event) => { if (!event.isComposing) this.typeInline(target); }, commit: target => this.finishInline(target) });
     container.addEventListener('compositionstart', () => { this.composing = true; });
     container.addEventListener('compositionend', event => { this.composing = false; this.typeInline(event.target.closest?.('[data-run-input],[data-empty]') || event.target); });
-    // A disabled item has no value, so the caret just before it and just after
-    // it are the same offset. Native input (IME included) would land before it
-    // and then jump behind it on redraw. A click or the first key of an input
-    // moves a collapsed caret to the far side; arrow keys still pass through.
-    container.addEventListener('pointerup', () => setTimeout(() => this.caretPastParked(), 0));
-    container.addEventListener('keydown', event => {
-      if (event.key === 'Process' || event.keyCode === 229 || (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey)) this.caretPastParked();
-    }, true);
     container.addEventListener('beforeinput', event => {
       const field = event.target.closest?.('[data-run-input],[data-empty]');
       if (field) this.host.nativeInput(event, field);
@@ -128,19 +145,6 @@ export class BlockView {
         if (!event.defaultPrevented) event.stopPropagation();
       }
     });
-  }
-  caretPastParked() {
-    const selection = getSelection();
-    if (this.composing || !selection?.rangeCount || !selection.isCollapsed) return;
-    const node = selection.anchorNode, at = selection.anchorOffset;
-    const field = (node?.nodeType === 3 ? node.parentElement : node)?.closest?.('[data-run-input]');
-    if (!field || !this.container.contains(field) || field.contentEditable !== 'plaintext-only' || !field.querySelector('[data-parked]')) return;
-    const point = inlinePoint(field, inlineOffset(field, node, at));
-    if (point[0] === node && point[1] === at) return;
-    const range = document.createRange(); range.setStart(node, at);
-    try { range.setEnd(...point); } catch { return; }
-    if (range.collapsed || ![...field.querySelectorAll('[data-parked]')].some(parked => range.intersectsNode(parked))) return;
-    selection.setBaseAndExtent(...point, ...point);
   }
   retainClickTarget(event) {
     if (event.button !== 0 || event.target.closest?.('.plv4-handle,.drag-handle')) return;
@@ -174,7 +178,7 @@ export class BlockView {
     const session = context.session;
     this.publications = context.asset ? publicationStates(session.projection.tree?.children[0]) : new Map();
     const map = indexTree(session.projection.tree); this.map = map;
-    this.documentRows = null;
+    this.editMap = indexTree(editingTree(session.projection.tree));
     this.signatures = new Map();
     const previous = this.stamps || new Map(), stamps = new Map();
     const stamp = row => {
@@ -227,8 +231,8 @@ export class BlockView {
   // native node and resolve prompt identities from the existing source mapping.
   compactOffset(field, sourceOffset) {
     const compact = field._xyzCompact, offsets = compact.display.offsets;
-    const base = this.map.get(compact.rows[0].id)?.span?.[0] ?? offsets[0];
-    const at = offsets.findIndex(value => value >= sourceOffset - base + offsets[0]);
+    const delta = (this.editMap.get(compact.rows[0].id)?.span?.[0] ?? compact.rows[0].span[0]) - compact.rows[0].span[0];
+    const at = offsets.findIndex(value => value >= sourceOffset - delta);
     return at < 0 ? offsets.length - 1 : at;
   }
   promptAt(field, event) {
@@ -238,15 +242,15 @@ export class BlockView {
     if (!compact || inlineText(field) !== compact.display.text) return null;
     const caret = document.caretRangeFromPoint(event.clientX, event.clientY);
     if (!caret || !field.contains(caret.startContainer)) return null;
-    const rows = compact.rows.map(row => this.map.get(row.id)).filter(row => row?.span);
-    const at = compact.display.offsets[inlineOffset(field, caret.startContainer, caret.startOffset)] - compact.display.offsets[0] + rows[0]?.span[0];
+    const rows = compact.rows.map(row => this.editMap.get(row.id)).filter(row => row?.span);
+    const at = compact.display.offsets[inlineOffset(field, caret.startContainer, caret.startOffset)] - compact.rows[0].span[0] + rows[0]?.span[0];
     return rows.find(row => row.span[1] > at) || rows.at(-1);
   }
   highlightSelection() {
     if (!globalThis.CSS?.highlights || !globalThis.Highlight) return;
     const id = this.context?.session.state.selection.node_id, ranges = [];
     for (const field of this.container.querySelectorAll('[data-run-input]')) {
-      const row = field._xyzCompact?.rows.some(row => row.id === id) && this.map.get(id);
+      const row = field._xyzCompact?.rows.some(row => row.id === id) && this.editMap.get(id);
       if (!row || inlineText(field) !== field._xyzCompact.display.text) continue;
       const range = document.createRange();
       range.setStart(...inlinePoint(field, this.compactOffset(field, row.span[0])));
@@ -531,66 +535,47 @@ export class BlockView {
   textRun(rows, depth, next = '') {
     const run = element('div', 'plv4-run'); run.dataset.runIds = rows.map(n => n.id).join(','); run.dataset.depth = depth;
     run.dataset.runInput = ''; run.dataset.runParent = rows[0].parent_id;
-    const parent = this.map.get(rows[0].parent_id), siblings = parent.children;
+    rows = rows.map(row => this.editMap.get(row.id));
+    const sourceText = editSource(this.context.session);
+    const parent = this.editMap.get(rows[0].parent_id), siblings = parent.children;
     run.dataset.afterBlock = siblings.slice(0, siblings.findIndex(row => row.id === rows[0].id)).findLast(isBlock)?.id || '';
     run.dataset.beforeBlock = next;
-    run.contentEditable = rows.some(row => row.effective) ? 'plaintext-only' : 'false';
+    run.contentEditable = 'plaintext-only';
     run.setAttribute('role', 'textbox'); run.setAttribute('aria-multiline', 'true'); run.setAttribute('aria-label', 'Block prompt'); run.spellcheck = false;
-    const live = rows.filter(row => row.effective && row.span), lastLive = rows.findLastIndex(row => row.effective);
-    let parked = null;
-    if (!parent.effective) {
-      if (!this.documentRows) {
-        this.documentRows = new Map();
-        const visit = node => { this.documentRows.set(node.id, node); node.children?.forEach(visit); };
-        visit(this.context.session.state.doc.root);
-      }
-      parked = parkedRunLayout(rows, parent, this.documentRows.get(parent.id)?.lead);
-    }
+    const live = rows.filter(row => row.span);
     let liveIndex = 0;
+    const start = live.length && runStart(live, parent, sourceText);
+    if (live.length && start < live[0].span[0]) run.append(document.createTextNode(sourceText.slice(start, live[0].span[0])));
     for (const [i, row] of rows.entries()) {
       const template = document.createElement('template');
       const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-      const source = promptDisplay(row, this.context.session.text).text;
+      const source = promptDisplay(row, sourceText).text;
       template.innerHTML = XYZPLv4Design.promptHTML({ id: row.id, enabled: row.enabled, text: source }, { state: { prompt: this.context.session.state.selection.node_id }, text: p => p.text, esc, sharedInput: true });
       const span = template.content.firstElementChild; span.classList.add('plv4-prompt'); span.dataset.promptId = row.id;
-      if (!row.effective) {
-        span.contentEditable = 'false'; span.dataset.parked = '';
-        // Parked text is visible decoration, including its visual punctuation;
-        // the editable value remains the document's enabled projection.
-        const separator = value => value.trimEnd().endsWith('.') ? ' ' : ', ';
-        const last = parked?.lastLive ?? lastLive;
-        if (parked && row.enabled) {
-          if (parked.gaps.has(row.id)) span.append(document.createTextNode(parked.gaps.get(row.id)));
-        }
-        else if (last >= 0 && i > last && i > 0) span.prepend(document.createTextNode(separator(rows[i - 1].source)));
-        else if (i < rows.length - 1) {
-          span.append(document.createTextNode(separator(row.source)));
-        }
-      }
       if (this.context.session.state.selection.node_id === row.id) span.classList.add('selected');
       span.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); this.contextMenu(e, row); };
       run.append(this.boundary(row.parent_id, row.id, true), span);
       if (row.effective && row.span) {
         const following = live[++liveIndex];
-        if (following) run.append(document.createTextNode(separatorDisplay(this.context.session.text, row.span[1], following.span[0]).text));
+        if (following) run.append(document.createTextNode(separatorDisplay(sourceText, row.span[1], following.span[0]).text));
       }
     }
-    const last = live.at(-1), tail = runEnd(rows, parent, this.context.session.text);
-    if (last && tail > last.span[1]) run.append(document.createTextNode(this.context.session.text.slice(last.span[1], tail)));
-    if (parked?.tail) run.append(document.createTextNode(parked.tail));
+    const last = live.at(-1), tail = runEnd(rows, parent, sourceText);
+    if (last && tail > last.span[1]) run.append(document.createTextNode(sourceText.slice(last.span[1], tail)));
     run.append(this.boundary(rows[0].parent_id, next, true));
-    if (live.length > 16 && globalThis.CSS?.highlights && globalThis.Highlight) {
-      const display = displayRun(rows, this.context.session.text, live[0].span[0], tail);
+    if (live.length > 16 && rows.every(row => row.enabled) && globalThis.CSS?.highlights && globalThis.Highlight) {
+      const display = displayRun(rows, sourceText, start, tail);
       run._xyzCompact = { rows: live, display };
       const nodes = []; let text = '';
       const flush = () => { if (text) nodes.push(document.createTextNode(text)); text = ''; };
       for (const node of run.childNodes) {
         if (node.matches?.('[data-editor-decoration]')) continue;
-        if (node.matches?.('[data-parked]')) { flush(); nodes.push(node); }
-        else text += node.textContent;
+        text += node.textContent;
       }
       flush(); run.replaceChildren(...nodes);
     }
+    const pending = this.context.raw?.block_edit;
+    if (pending?.parent_id === parent.id && rows.some(row => pending.run_ids?.includes(row.id))) run.textContent = pending.display;
     renderInlineEnd(run);
     run.onclick = e => {
       e.stopPropagation();
@@ -609,7 +594,6 @@ export class BlockView {
       field.dataset.placeholder = before ? '在两个 Block 之间输入 prompt…' : '在此继续输入 prompt…';
       field.setAttribute('aria-label', before ? '在子 Block 之间输入正文' : '在子 Block 后继续输入正文');
     }
-    if (!row.effective) field.contentEditable = 'false';
     field.onclick = e => { e.stopPropagation(); this.host.run(() => this.host.locate(row.id)); };
     if (!after) return field;
     const slot = element('div', 'plv4-text-insert');
@@ -617,7 +601,6 @@ export class BlockView {
     const add = button('＋ 正文', field.getAttribute('aria-label'), () => {
       this.expandTextInput(field); field.focus({ preventScroll: true });
     }, 'plv4-text-insert-button');
-    add.disabled = !row.effective;
     add.setAttribute('aria-expanded', 'false');
     add.onpointerdown = event => this.retainInlineFocus(event);
     slot.append(add, field);
@@ -665,7 +648,7 @@ export class BlockView {
         previous.off = previous.run?.subscribe(() => {}); previous.element.focus({ preventScroll: true });
         return null;
       }
-      const map = indexTree(context.session.projection.tree); let insertion = null;
+      const map = indexTree(editingTree(context.session.projection.tree)); let insertion = null;
       let ids = element.dataset.runIds?.split(',').filter(Boolean) || (element.dataset.prompt ? [element.dataset.prompt] : []);
       if (element.hasAttribute('data-run-input')) {
         // Typing can remove every old item or replace its IDs while the native
@@ -682,8 +665,14 @@ export class BlockView {
         const row = map.get(element.dataset.empty || element.dataset.runParent); const content = row?.effective && row.ast?.spans.content;
         if (!content) throw new Error('请先启用该 block');
         const last = row.children.filter(n => n.effective).at(-1);
-        const gap = context.session.text.slice(last?.span?.[1] ?? content[0], content[1]);
+        const gap = editSource(context.session).slice(last?.span?.[1] ?? content[0], content[1]);
         insertion = { at: content[1], owner: row.id, prefix: last && !gap.includes(',') ? (last.source.trimEnd().endsWith('.') ? ' ' : ', ') : '', anchor: { parent_id: row.id, edge: 'end' } };
+        // Formatted empty blocks only have a closing layout line. Insert the
+        // first body on its own indented line, before that closing line.
+        if (row.form !== 'root' && !row.children.length && /^\r?\n[ \t]*$/.test(gap)) {
+          insertion.at = content[0];
+          insertion.prefix = gap + '    ';
+        }
         if (element.dataset.textSlot || element.hasAttribute('data-run-input')) {
           const before = element.dataset.beforeBlock;
           if (before) {
@@ -692,12 +681,13 @@ export class BlockView {
             const left = row.children.slice(0,index).filter(n => n.effective && n.span).at(-1);
             let at = left?.span[1] ?? content[0];
             const limit = right?.span[0] ?? content[1];
-            while (at < limit && /[\s,]/.test(context.session.text[at])) at++;
-            const gap = context.session.text.slice(left?.span[1] ?? content[0],at);
+            while (at < limit && /[\s,]/.test(editSource(context.session)[at])) at++;
+            const gap = editSource(context.session).slice(left?.span[1] ?? content[0],at);
             insertion = { at, owner:row.id, prefix:left && !gap.includes(',') && !left.source.trimEnd().endsWith('.') ? ', ' : '', suffix:right ? ', ' : '', anchor:{parent_id:row.id,before_id:before} };
           } else insertion.anchor = {parent_id:row.id,edge:'end'};
         }
       }
+      active.changed ||= active.draft !== initialText || !!context.raw?.block_edit;
       active.run = new RunSession(context.session, ids, this.host, insertion, active);
       if (element.hasAttribute('data-run-input') && !insertion) active.run.insertAnchor = { parent_id: active.run.owner, run_ids: ids, ...(element.dataset.beforeBlock ? { before_id: element.dataset.beforeBlock } : { edge: 'end' }) };
       if (this.inline === active) active.off = active.run.subscribe(() => {});
@@ -719,8 +709,13 @@ export class BlockView {
     active.ready.then(run => {
       active.persistScheduled = false;
       if (active.closed || !run || run.disposed || !active.context.node) return;
-      const decoded = scheduleSource(active.draft, run.display.originals, run.display);
-      this.host.sessions.persist(active.context, run.replacement(decoded.source));
+      if (active.draft === run.text) {
+        if (active.context.raw?.block_edit?.parent_id === run.owner) {
+          active.context.raw = null; this.host.sessions.persist(active.context);
+        }
+        return;
+      }
+      this.host.sessions.persist(active.context, run.draft(active.draft));
     }).catch(error => { active.persistScheduled = false; report(error); });
   }
   commitInline(active) {
@@ -805,12 +800,16 @@ export class BlockView {
   restoreTextSelection(span) {
     for (const field of this.container.querySelectorAll('[data-run-input]')) {
       if (field.contentEditable !== 'plaintext-only') continue;
-      const rows = field.dataset.runIds.split(',').map(id => this.map.get(id)).filter(row => row?.effective && row.span);
+      const rows = field.dataset.runIds.split(',').map(id => this.editMap.get(id)).filter(row => row?.span);
       if (!rows.length) continue;
-      const start = rows[0].span[0], end = runEnd(rows, this.map.get(rows[0].parent_id), this.context.session.text);
-      if (span[0] < start || span[1] > end) continue;
-      const display = displayRun(rows, this.context.session.text, start, end);
-      const offsets = span.map(at => { const index = display.offsets.findIndex(offset => offset >= at); return index < 0 ? display.text.length : index; });
+      const live = rows.map(row => this.map.get(row.id)).filter(row => row?.span);
+      const match = live.find(row => row.span[0] <= span[0] && row.span[1] >= span[1]);
+      if (!match) continue;
+      const full = this.editMap.get(match.id), translated = span.map(at => at - match.span[0] + full.span[0]);
+      const start = runStart(rows, this.editMap.get(rows[0].parent_id), editSource(this.context.session)), end = runEnd(rows, this.editMap.get(rows[0].parent_id), editSource(this.context.session));
+      if (translated[0] < start || translated[1] > end) continue;
+      const display = displayRun(rows, editSource(this.context.session), start, end);
+      const offsets = translated.map(at => { const index = display.offsets.findIndex(offset => offset >= at); return index < 0 ? display.text.length : index; });
       this.restoreFocus({ runIds: rows.map(row => row.id), offsets });
       return;
     }
